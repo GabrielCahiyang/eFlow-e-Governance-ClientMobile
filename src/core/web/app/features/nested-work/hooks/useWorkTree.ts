@@ -1,10 +1,12 @@
-import {nativeWindow as __nativeWindow} from '../../../../../../platform/webRuntime';
+import {nativeWindow as __nativeWindow,nativeDocument as __nativeDocument} from '../../../../../../platform/webRuntime';
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../../contexts/AuthContext';
+import { readableUiError } from '../../../shared/userFacingError';
 import { fetchWorkTree, saveWorkTree, WorkTreeUnavailable } from '../services/workTreeService';
 import type { WorkRequest, WorkTreeController, WorkTreeSnapshot } from '../types';
 import { isolateWorkDraftActor } from '../services/workDraftStore';
 import { isCurrentWorkSnapshot } from '../selectors/capabilities';
+import { subscribeWorkChanges } from '../../../shared/workChanges';
 export function useWorkTree(rootId: string): WorkTreeController & {
     fresh: boolean;
 } {
@@ -19,6 +21,7 @@ export function useWorkTree(rootId: string): WorkTreeController & {
         pending: boolean;
     }>({ identity, error: '', unavailable: false, loading: true, fresh: false, pending: false });
     const generation = useRef(0), active = useRef(true), pending = useRef<number | undefined>(undefined), reading = useRef<number | undefined>(undefined);
+    const refreshQueued = useRef(false);
     const scope = useRef(identity), verified = useRef(false);
     // Fail closed during the switching render, before the new owner's effect runs.
     if (scope.current !== identity) {
@@ -40,12 +43,20 @@ export function useWorkTree(rootId: string): WorkTreeController & {
     async function reload(preserve = true): Promise<void> {
         if (!current())
             return;
+        refreshQueued.current = false;
         const run = ++generation.current;
         reading.current = run;
         if (!preserve)
             verified.current = false;
-        setState(previous => ({ identity, data: preserve && previous.identity === identity ? previous.data : undefined, error: '', unavailable: preserve && previous.identity === identity && previous.unavailable, loading: true,
-            fresh: preserve && previous.identity === identity && previous.fresh, pending: pending.current !== undefined }));
+        setState(previous => ({
+            identity,
+            data: preserve && previous.identity === identity ? previous.data : undefined,
+            error: '',
+            unavailable: preserve && previous.identity === identity && previous.unavailable,
+            loading: !preserve || previous.identity !== identity || !previous.fresh,
+            fresh: preserve && previous.identity === identity && previous.fresh,
+            pending: pending.current !== undefined,
+        }));
         try {
             const next = await fetchWorkTree(rootId);
             if (current() && run === generation.current)
@@ -55,8 +66,11 @@ export function useWorkTree(rootId: string): WorkTreeController & {
             if (current() && run === generation.current) {
                 const code = (reason as {
                     code?: string;
-                })?.code, message = reason instanceof Error ? reason.message : 'Could not load work.';
-                const denied = ['42501', 'PGRST301', 'PGRST302', 'PGRST303'].includes(code || '') || /^(Current (project )?|Nested work |Work |Project )?access denied[.!]?$/i.test(message);
+                })?.code, rawMessage = reason instanceof Error ? reason.message : 'Could not load work.';
+                const denied = ['42501', 'PGRST301', 'PGRST302', 'PGRST303'].includes(code || '') || /^(Current (project )?|Nested work |Work |Project )?access denied[.!]?$/i.test(rawMessage);
+                const message = denied && !/row.level security|permission denied for/i.test(rawMessage)
+                    ? rawMessage
+                    : readableUiError(reason, 'Could not load team and work details.', 'read');
                 verified.current = false;
                 setState(previous => ({ ...previous, identity, data: denied || reason instanceof WorkTreeUnavailable ? undefined : previous.data,
                     fresh: false, unavailable: reason instanceof WorkTreeUnavailable, error: reason instanceof WorkTreeUnavailable ? '' : message }));
@@ -65,23 +79,30 @@ export function useWorkTree(rootId: string): WorkTreeController & {
         finally {
             if (reading.current === run)
                 reading.current = undefined;
-            if (current() && run === generation.current)
+            if (current() && (run === generation.current || reading.current === undefined))
                 setState(previous => ({ ...previous, loading: false }));
+            if (current() && refreshQueued.current && pending.current === undefined && reading.current === undefined)
+                void reload(true);
         }
     }
     useEffect(() => {
         active.current = true;
         isolateWorkDraftActor(actorId);
         void reload(false);
-        const refresh = () => { if (pending.current === undefined && reading.current === undefined)
-            void reload(true); };
-        const timer = __nativeWindow.setInterval(() => {
-            if (!__nativeWindow.document?.hidden)
-                refresh();
-        }, 30000);
+        const refresh = () => {
+            if (typeof __nativeDocument !== 'undefined' && __nativeDocument.visibilityState === 'hidden')
+                return;
+            if (pending.current === undefined && reading.current === undefined)
+                void reload(true);
+        };
+        const onWorkChange = () => { if (pending.current === undefined && reading.current === undefined)
+            void reload(true);
+        else
+            refreshQueued.current = true; };
+        const timer = __nativeWindow.setInterval(refresh, 15000);
         __nativeWindow.addEventListener('focus', refresh);
-        __nativeWindow.addEventListener('eflow:work-updated', refresh);
-        return () => { active.current = false; ++generation.current; __nativeWindow.clearInterval(timer); __nativeWindow.removeEventListener('focus', refresh); __nativeWindow.removeEventListener('eflow:work-updated', refresh); };
+        const stop = subscribeWorkChanges(onWorkChange, rootId);
+        return () => { active.current = false; ++generation.current; refreshQueued.current = false; __nativeWindow.clearInterval(timer); __nativeWindow.removeEventListener('focus', refresh); stop(); };
     }, [rootId, actorId]);
     async function save(request: WorkRequest): Promise<WorkTreeSnapshot> {
         if (!current() || !verified.current)
@@ -102,6 +123,8 @@ export function useWorkTree(rootId: string): WorkTreeController & {
             if (current() && pending.current === run) {
                 pending.current = undefined;
                 setState(previous => ({ ...previous, pending: false }));
+                if (refreshQueued.current)
+                    void reload(true);
             }
         }
     }

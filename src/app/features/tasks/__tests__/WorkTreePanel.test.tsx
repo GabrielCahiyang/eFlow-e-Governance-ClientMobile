@@ -185,7 +185,7 @@ test("a confirmed start updates the status while refresh is pending and refreshe
     nodes: [{
       ...tree.nodes[0],
       effective_status: "in_progress", started_at: "2026-11-14T01:00:00Z",
-      priority: "urgent", due_date: "2026-11-19",
+      priority: "high", due_date: "2026-11-19",
     }],
   };
   let finishRefresh: (value: WorkTreeSnapshot) => void = () => {};
@@ -206,8 +206,8 @@ test("a confirmed start updates the status while refresh is pending and refreshe
   expect(screen.getByLabelText("Priority: Low")).toBeOnTheScreen();
   expect(screen.getByText("Low")).toBeOnTheScreen();
   expect(screen.queryByText("Low priority")).toBeNull();
-  expect(screen.getByText("Nov 13, 2026")).toBeOnTheScreen();
-  expect(screen.getByText("Nov 18, 2026")).toBeOnTheScreen();
+  expect(screen.getByText("11/13/2026")).toBeOnTheScreen();
+  expect(screen.getByText("11/18/2026")).toBeOnTheScreen();
   await fireEvent.press(screen.getByText("Start work"));
   expect(await screen.findByLabelText("Status: In progress")).toBeOnTheScreen();
   expect(await screen.findByText("Subtask started.")).toBeOnTheScreen();
@@ -216,17 +216,17 @@ test("a confirmed start updates the status while refresh is pending and refreshe
   await act(async () => { finishRefresh(refreshed); });
   await waitFor(() => expect(onSaved).toHaveBeenCalledWith(refreshed));
   await view.rerender(panel(refreshed));
-  expect(screen.getByLabelText("Priority: Urgent")).toBeOnTheScreen();
-  expect(screen.getByText("Urgent")).toBeOnTheScreen();
-  expect(screen.queryByText("Urgent priority")).toBeNull();
-  expect(screen.getByText("Nov 19, 2026")).toBeOnTheScreen();
+  expect(screen.getByLabelText("Priority: High")).toBeOnTheScreen();
+  expect(screen.getByText("High")).toBeOnTheScreen();
+  expect(screen.queryByText("High priority")).toBeNull();
+  expect(screen.getByText("11/19/2026")).toBeOnTheScreen();
   await view.unmount();
   await render(panel(refreshed));
   expect(screen.getByLabelText("Status: In progress")).toBeOnTheScreen();
-  expect(screen.getByLabelText("Priority: Urgent")).toBeOnTheScreen();
-  expect(screen.getByText("Urgent")).toBeOnTheScreen();
-  expect(screen.getByText("Nov 13, 2026")).toBeOnTheScreen();
-  expect(screen.getByText("Nov 19, 2026")).toBeOnTheScreen();
+  expect(screen.getByLabelText("Priority: High")).toBeOnTheScreen();
+  expect(screen.getByText("High")).toBeOnTheScreen();
+  expect(screen.getByText("11/13/2026")).toBeOnTheScreen();
+  expect(screen.getByText("11/19/2026")).toBeOnTheScreen();
 });
 
 test("a linked Subtask navigates supporting boxes to dedicated subpages and omits Branch actions and Child subtasks", async () => {

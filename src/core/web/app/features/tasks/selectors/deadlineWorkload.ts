@@ -1,30 +1,38 @@
 import type { Task } from "../taskTypes";
+import { DEFAULT_WORKLOAD_THRESHOLDS } from "../../workload/types";
 import { isActive, parseDueDate } from "./lifecycle";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const MANILA = 8 * HOUR;
-export const HOURS_PER_TASK_DAY = 8;
+const OFFICE_HOURS_PER_DAY = 8;
+
 export type WorkloadLevel = "light" | "moderate" | "high" | "very_high" | "unknown";
 export interface DeadlineWorkload {
   level: WorkloadLevel; label: string; pressurePercent: number; signal: number;
-  remainingHours: number; capacityHours: number; dueHours: number; limitingDeadline?: number;
-  missingEstimates: number; missingDeadlines: number; overdue: number; explanation: string;
+  activeTasks: number; missingDeadlines: number; overdue: number; explanation: string;
 }
 
-export function taskEstimateError(estimatedHours?: number) {
-  return estimatedHours !== undefined && (!Number.isFinite(estimatedHours) || estimatedHours <= 0)
-    ? "Estimated task days must be greater than zero." : undefined;
+function toTenths(value: number): number {
+  return Number.isFinite(value) ? Math.round(value * 10) : 0;
 }
 
-export function taskDurationHours(duration?: string, durationDays?: number): number | undefined {
-  const match = duration?.trim().match(/^(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|days?|d|weeks?|w)$/i);
-  if (match) {
-    const amount = Number(match[1]);
-    const hours = amount * (/^(day|d)/i.test(match[2]) ? 8 : /^(week|w)/i.test(match[2]) ? 40 : 1);
-    return hours > 0 ? hours : undefined;
+function priorityMultiplier(priority?: Task["priority"]): number {
+  switch (String(priority || "").trim().toLowerCase()) {
+    case "urgent":
+    case "critical":
+      return 1.4;
+    case "high":
+      return 1.2;
+    case "low":
+      return 0.8;
+    default:
+      return 1.0;
   }
-  return durationDays && Number.isFinite(durationDays) && durationDays > 0 ? durationDays * 8 : undefined;
+}
+
+function statusFactor(status: Task["status"]): number {
+  return status === "changes_requested" ? 1.15 : 1.0;
 }
 
 /** Weekday office capacity: 08:00-12:00 and 13:00-17:00, Asia/Manila. */
@@ -56,39 +64,83 @@ export function workloadDeadline(task: Task): number | null {
 }
 
 export function calculateDeadlineWorkload(tasks: Task[], now = Date.now(), employeeId?: string): DeadlineWorkload {
-  const active = tasks.filter((task) => isActive(task) && task.status !== "for_review");
-  const items = active.map((task) => {
-    const members = Array.from(new Set([task.assigneeId, ...(task.teamMemberIds || [])].filter(Boolean)));
-    const progress = Number.isFinite(task.percentComplete) ? Math.max(0, Math.min(100, task.percentComplete!)) : 0;
-    const estimate = task.estimatedHours && Number.isFinite(task.estimatedHours) && task.estimatedHours > 0 ? task.estimatedHours : undefined;
-    return { due: workloadDeadline(task), hours: estimate === undefined ? undefined : estimate * (1 - progress / 100) / (employeeId ? Math.max(1, members.length) : 1) };
-  });
-  const missingEstimates = items.filter((item) => item.hours === undefined).length;
-  const missingDeadlines = items.filter((item) => item.due === null).length;
-  const overdue = items.filter((item) => item.due !== null && item.due < now).length;
-  let horizon = Math.floor((now + MANILA) / DAY) * DAY - MANILA;
-  let days = 0;
-  while (days < 5) {
-    if (workingHoursBetween(Math.max(now, horizon), horizon + 17 * HOUR) > 0) days++;
-    if (days < 5) horizon += DAY;
+  const active = tasks.filter(
+    (task) =>
+      isActive(task) &&
+      task.status !== "for_review" &&
+      (!employeeId || task.assigneeId === employeeId || task.teamMemberIds?.includes(employeeId)),
+  );
+  const dueSoonHours = DEFAULT_WORKLOAD_THRESHOLDS.dueSoonBusinessDays * OFFICE_HOURS_PER_DAY;
+  let missingDeadlines = 0;
+  let overdue = 0;
+  let dueSoon = 0;
+  let leadTasks = 0;
+  let totalTenths = 0;
+
+  for (const task of active) {
+    const isLead = !employeeId || task.assigneeId === employeeId;
+    if (isLead) leadTasks += 1;
+    const baseWeight = isLead
+      ? DEFAULT_WORKLOAD_THRESHOLDS.weightTaskLead
+      : DEFAULT_WORKLOAD_THRESHOLDS.weightTaskContributor;
+    totalTenths += toTenths(baseWeight * priorityMultiplier(task.priority) * statusFactor(task.status));
+
+    const due = workloadDeadline(task);
+    if (due === null) {
+      missingDeadlines += 1;
+    } else if (due < now) {
+      overdue += 1;
+      const severe = now - due >= 7 * DAY;
+      totalTenths += toTenths(
+        severe
+          ? DEFAULT_WORKLOAD_THRESHOLDS.weightOverduePenalty * 1.5
+          : DEFAULT_WORKLOAD_THRESHOLDS.weightOverduePenalty,
+      );
+    } else if (workingHoursBetween(now, due) <= dueSoonHours) {
+      dueSoon += 1;
+      totalTenths += toTenths(DEFAULT_WORKLOAD_THRESHOLDS.weightDueSoonPenalty);
+    }
   }
-  horizon += 17 * HOUR;
-  const windows = [horizon, ...items.flatMap((item) => item.due === null ? [] : [item.due])];
-  let pressurePercent = 0, dueHours = 0, capacityHours = workingHoursBetween(now, horizon), limitingDeadline = horizon;
-  for (const deadline of windows) {
-    const required = items.filter((item) => item.due !== null && item.due <= deadline).reduce((sum, item) => sum + (item.hours || 0), 0);
-    const capacity = workingHoursBetween(now, deadline);
-    const pressure = required > 0 ? capacity > 0 ? required / capacity * 100 : 200 : 0;
-    if (pressure >= pressurePercent) { pressurePercent = pressure; dueHours = required; capacityHours = capacity; limitingDeadline = deadline; }
-  }
-  const incomplete = missingEstimates > 0 || missingDeadlines > 0;
-  const level: WorkloadLevel = pressurePercent > 100 || overdue > 0 ? "very_high" : pressurePercent >= 85 ? "high" : incomplete ? "unknown" : pressurePercent >= 50 ? "moderate" : "light";
-  const label = { light: "Light", moderate: "Moderate", high: "High", very_high: "Very high", unknown: "Estimate needed" }[level];
-  // Preserve the established 0-100 AI input; the visible pressure may exceed 100%.
-  const signal = level === "unknown" ? 55 : level === "very_high" ? Math.min(100, Math.max(85, Math.round(pressurePercent * .8))) : level === "high" ? Math.min(84, 80 + Math.round((pressurePercent - 85) / 15 * 4)) : level === "moderate" ? 55 + Math.round((pressurePercent - 50) / 35 * 24) : Math.round(pressurePercent / 50 * 54);
-  const remainingHours = items.reduce((sum, item) => sum + (item.hours || 0), 0);
-  const explanation = incomplete
-    ? `${missingEstimates} task estimate(s) and ${missingDeadlines} deadline(s) need attention. ${dueHours.toFixed(1)} known work hours; ${capacityHours.toFixed(1)} working hours available before the busiest deadline.`
-    : `${dueHours.toFixed(1)} work hours due; ${capacityHours.toFixed(1)} working hours available before the busiest deadline. Monday-Friday, 8 hours/day.`;
-  return { level, label, pressurePercent: Math.round(pressurePercent), signal, remainingHours, dueHours, capacityHours, limitingDeadline, missingEstimates, missingDeadlines, overdue, explanation };
+
+  const taskCapacityTenths = Math.max(
+    10,
+    DEFAULT_WORKLOAD_THRESHOLDS.maxActiveTaskLeads * toTenths(DEFAULT_WORKLOAD_THRESHOLDS.weightTaskLead),
+  );
+  const pointsPercent = Math.round((totalTenths / taskCapacityTenths) * 100);
+  const leadCapPercent = Math.round(
+    (leadTasks / Math.max(1, DEFAULT_WORKLOAD_THRESHOLDS.maxActiveTaskLeads)) * 100,
+  );
+  const overdueCapPercent = Math.round(
+    (overdue / Math.max(1, DEFAULT_WORKLOAD_THRESHOLDS.maxOverdueItems)) * 100,
+  );
+  const pressurePercent =
+    active.length === 0
+      ? 0
+      : Math.max(1, Math.min(100, Math.max(pointsPercent, leadCapPercent, overdueCapPercent)));
+
+  const level: WorkloadLevel =
+    active.length === 0
+      ? "light"
+      : overdue > 0 || pressurePercent >= 85
+        ? "very_high"
+        : pressurePercent >= 70
+          ? "high"
+          : missingDeadlines === active.length
+            ? "unknown"
+            : pressurePercent >= 35
+              ? "moderate"
+              : "light";
+  const label = overdue ? "Overdue work" : active.length ? "Active work" : "No active work";
+  const dueSoonNote = dueSoon > 0 ? `, ${dueSoon} due soon` : "";
+
+  return {
+    level,
+    label,
+    pressurePercent,
+    signal: overdue ? 100 : active.length ? 55 : 0,
+    activeTasks: active.length,
+    missingDeadlines,
+    overdue,
+    explanation: `${active.length} active task(s), ${overdue} overdue${dueSoonNote}, ${missingDeadlines} without a due date.`,
+  };
 }

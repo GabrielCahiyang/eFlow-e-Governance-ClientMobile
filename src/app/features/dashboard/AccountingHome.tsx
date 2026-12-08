@@ -30,6 +30,13 @@ import {
   HomeRowChevron,
   HomeSection,
 } from "./HomeSections";
+import { WORKFLOWS_CHANGED_EVENT } from "../../../core/web/app/features/workflows/services/workflowService";
+import {
+  formatWorkflowQueueMeta,
+  pendingWorkflowRoute,
+  usePendingWorkflowApprovals,
+  workflowEntityDedupKey,
+} from "../workflows";
 
 export function AccountingHome({ navigate }: { navigate: Navigate }) {
   const { profile, organization, can } = useAuth();
@@ -59,9 +66,20 @@ export function AccountingHome({ navigate }: { navigate: Navigate }) {
     () => assignedFinanceReviews(actor, office!),
     !!office && !!actor,
   );
+  const pendingWorkflows = usePendingWorkflowApprovals(actor, false, !!actor);
   const refresh = useCallback(async () => {
-    await Promise.all([queue.refresh(), summary.refresh(), reviews.refresh()]);
-  }, [queue.refresh, summary.refresh, reviews.refresh]);
+    await Promise.all([
+      queue.refresh(),
+      summary.refresh(),
+      reviews.refresh(),
+      pendingWorkflows.refresh(),
+    ]);
+  }, [
+    queue.refresh,
+    summary.refresh,
+    reviews.refresh,
+    pendingWorkflows.refresh,
+  ]);
   useOfficeFinanceUpdates(
     office || "",
     year,
@@ -72,16 +90,55 @@ export function AccountingHome({ navigate }: { navigate: Navigate }) {
     const reload = () => void refresh();
     nativeWindow.addEventListener("eflow:work-updated", reload);
     nativeWindow.addEventListener("eflow:finance-updated", reload);
+    nativeWindow.addEventListener(WORKFLOWS_CHANGED_EVENT, reload);
     return () => {
       nativeWindow.removeEventListener("eflow:work-updated", reload);
       nativeWindow.removeEventListener("eflow:finance-updated", reload);
+      nativeWindow.removeEventListener(WORKFLOWS_CHANGED_EVENT, reload);
     };
   }, [refresh]);
   const transactions = queue.error ? undefined : queue.data;
   const totals = summary.error ? undefined : summary.data;
+  const seenAccountingIds = new Set<string>();
+  for (const item of transactions?.actions ?? []) {
+    if (item.route.recordId) {
+      seenAccountingIds.add(
+        workflowEntityDedupKey("petty_cash_request", item.route.recordId),
+      );
+    }
+  }
+  const workflowActions = (!pendingWorkflows.error
+    ? pendingWorkflows.pending
+    : []
+  )
+    .filter(
+      (item) =>
+        !seenAccountingIds.has(
+          workflowEntityDedupKey(item.entityType, item.entityId),
+        ),
+    )
+    .map((item) => {
+      const meta = formatWorkflowQueueMeta(item);
+      return {
+        key: "wf:" + item.tokenId,
+        title: item.entityTitle,
+        description: [
+          "Action required · " + meta.stageLabel,
+          meta.dueLabel || item.officeName,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        route:
+          pendingWorkflowRoute(item, "accounting_staff") ??
+          ({ name: "inbox", view: "decisions", title: "Reviews" } as AppRoute),
+        priority: meta.overdue ? 1 : 2,
+        sort: meta.sortMs,
+      };
+    });
   const sortedActions = [
     ...(transactions?.actions ?? []),
     ...(!reviews.error ? (reviews.data ?? []) : []),
+    ...workflowActions,
   ].sort(
     (a, b) =>
       a.priority - b.priority ||
@@ -101,8 +158,10 @@ export function AccountingHome({ navigate }: { navigate: Navigate }) {
       fiscalYear: year,
     });
   const loading =
-    (queue.loading && !queue.data) || (reviews.loading && !reviews.data);
-  const error = queue.error || reviews.error;
+    (queue.loading && !queue.data) ||
+    (reviews.loading && !reviews.data) ||
+    (pendingWorkflows.loading && !pendingWorkflows.data);
+  const error = queue.error || reviews.error || pendingWorkflows.error;
   return (
     <Screen
       compact
@@ -334,6 +393,7 @@ function AccountingActionCardItem({
   row: {
     key: string;
     title: string;
+    description?: string;
     route: AppRoute;
   };
   isFirst?: boolean;
@@ -342,28 +402,35 @@ function AccountingActionCardItem({
   const palette = useTheme();
   const isRelease = row.key.startsWith("cash-release:");
   const isReview = row.key.startsWith("finance-review:");
+  const isWorkflow = row.key.startsWith("wf:");
 
   const actionLabel = isRelease
     ? "Release cash"
     : isReview
       ? "Review receipts"
-      : "Post settlement";
+      : isWorkflow
+        ? "Approval required"
+        : "Post settlement";
 
   const iconColor = isRelease
     ? palette.warning
     : isReview
       ? palette.review
-      : palette.success;
+      : isWorkflow
+        ? palette.primary
+        : palette.success;
 
   const iconBg = isRelease
     ? palette.warningSoft
     : isReview
       ? palette.reviewSoft
-      : palette.successSoft;
+      : isWorkflow
+        ? palette.primarySoft
+        : palette.successSoft;
 
   const IconComponent = isRelease
     ? Banknote
-    : isReview
+    : isReview || isWorkflow
       ? ClipboardCheck
       : Receipt;
 
@@ -371,7 +438,11 @@ function AccountingActionCardItem({
     <HomeRow
       isFirst={isFirst}
       accessibilityLabel={`${actionLabel}, ${row.title}`}
-      accessibilityHint="Opens the financial record"
+      accessibilityHint={
+        isWorkflow && row.description
+          ? row.description
+          : "Opens the financial record"
+      }
       onPress={() => navigate(row.route)}
     >
       <View
@@ -425,6 +496,17 @@ function AccountingActionCardItem({
         >
           {row.title}
         </Text>
+        {isWorkflow && !!row.description && (
+          <Text
+            style={{
+              fontSize: 12,
+              lineHeight: 16,
+              color: palette.mutedLabel,
+            }}
+          >
+            {row.description.replace(/^Action required\s*·\s*/i, "")}
+          </Text>
+        )}
       </View>
       <HomeRowChevron />
     </HomeRow>

@@ -4,6 +4,10 @@ import {
   AccountSignInError,
   signInWithAccountProtection,
 } from "../../../core/web/app/features/authentication/services/accountLogin";
+import {
+  claimMobileSession,
+  clearPendingSessionNotice,
+} from "./nativeSessionSecurity";
 
 const unavailable =
   "The secure sign-in service is unavailable. Please try again shortly.";
@@ -11,7 +15,10 @@ const unavailable =
 export async function signInOnMobile(email: string, password: string) {
   if (configurationError) throw new Error(configurationError);
   if (!backendConfig.mobileSignIn) {
-    return signInWithAccountProtection(email, password);
+    await signInWithAccountProtection(email, password);
+    await clearPendingSessionNotice();
+    await claimMobileSession().catch(() => null);
+    return;
   }
 
   const url = new URL("/functions/v1/mobile-sign-in", backendConfig.url);
@@ -53,4 +60,6 @@ export async function signInOnMobile(email: string, password: string) {
     refresh_token: body.refresh_token,
   });
   if (error) throw new Error("Unable to finish sign-in. Please try again.");
+  await clearPendingSessionNotice();
+  await claimMobileSession().catch(() => null);
 }

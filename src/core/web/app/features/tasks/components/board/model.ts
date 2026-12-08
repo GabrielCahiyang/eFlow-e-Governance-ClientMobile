@@ -1,5 +1,6 @@
 // Type declarations extracted from the web presentation module.
 
+
 import type { Employee } from "../../../../services/employeeService";
 import type { EmployeeNotesMap } from "../../../../services/employeeNotesService";
 import type { CreateTaskPayload, Task, TaskAssignmentDetails, TaskStatus, UpdateTaskPayload, } from "../../../../services/taskService";
@@ -27,13 +28,12 @@ export interface MondayBoardProps {
     onAssign?: (taskId: string, assigneeId: string, assigneeName: string, assignment?: TaskAssignmentDetails) => void;
     onExecute?: (taskId: string) => void;
     onSubmit?: (taskId: string, submission: TaskSubmissionDraft) => void;
-    onVerify?: (taskId: string, approve: boolean, feedback?: string) => void;
+    onOpenReview?: (taskId: string) => void;
     onCreateTask?: (titleOrPayload: string | CreateTaskPayload, description?: string, deadline?: string) => void;
     onUpdateTask?: (taskId: string, payload: UpdateTaskPayload) => Promise<void> | void;
     onDeleteTask?: (taskId: string) => Promise<void> | void;
 }
 export interface TaskEditorDraft {
-    estimatedHours?: number;
     title: string;
     description: string;
     deadline: string;

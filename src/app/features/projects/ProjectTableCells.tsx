@@ -66,9 +66,7 @@ export function ProjectTaskCard({
   const { isDark } = useAppearance();
   const due = task.deadline || task.dueDate;
   const visualStatus = workDisplayStatus(task.status, blocker);
-  const startText = task.startDate
-    ? dateLabel(task.startDate + "T12:00:00")
-    : undefined;
+  const startText = task.startDate ? dateLabel(task.startDate) : undefined;
   const dueText = taskDateLabel(due);
   const hasFinance =
     financial?.budget != null || financial?.expense != null;

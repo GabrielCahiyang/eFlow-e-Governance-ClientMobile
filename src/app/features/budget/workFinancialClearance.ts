@@ -1,15 +1,30 @@
 import { sharedWorkRpc } from "../../shared/sharedWorkRequest";
 import type { SharedWorkRequest } from "../../shared/sharedWorkRequest";
 import { PublicMessageError } from "../../shared/userMessages";
+import { toCentavos } from "../../../core/web/app/shared/currency";
 
 export type WorkFinancialClearance = {
   version: 1;
   rootId: string;
   nodeId: string | null;
   workAccepted: boolean;
+  completionSubmitted?: boolean;
   cashOutstanding: boolean;
+  hasFinancialActivity?: boolean;
   completed: boolean;
   canFinalize: boolean;
+  workReviewState?:
+    | "not_submitted"
+    | "pending_review"
+    | "approved"
+    | "changes_requested";
+  financeState?:
+    | "not_applicable"
+    | "cleared"
+    | "awaiting_receipts"
+    | "pending_accounting"
+    | "changes_requested";
+  financeMessage?: string | null;
 };
 export async function fetchWorkFinancialClearance(root: string, node?: string) {
   const data = await sharedWorkRpc<WorkFinancialClearance>(
@@ -123,7 +138,9 @@ export function verifySavedReturn(
     !savedRequest(value) ||
     value.args.p_liquidation !== liquidation ||
     value.args.p_version !== version ||
-    value.args.p_amount !== amount ||
+    typeof value.args.p_amount !== "number" ||
+    !Number.isFinite(value.args.p_amount) ||
+    toCentavos(value.args.p_amount) !== toCentavos(amount) ||
     value.args.p_key !== value.id ||
     !["acknowledge", "approve"].includes(String(value.args.p_action)) ||
     typeof value.args.p_reference !== "string" ||

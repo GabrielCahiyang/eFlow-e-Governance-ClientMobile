@@ -288,6 +288,7 @@ export function WorkTreePanel({
       data.root.status === "in_progress" && dependenciesReady && !parentWaiting;
     const workSubmissions = actor && (
       <WorkProposalReview key={"proposals:" + node.id} actor={actor} root={data.root.id} node={node.id}
+        entityTitle={node.title}
         proposalId={proposalId} people={data.people} readOnly={effectiveReadOnly || executionBlocked}
         canDecideProposals={canReviewProposals}
         canParticipate={isNodeWorkerOrLead}
@@ -565,8 +566,15 @@ export function WorkTreePanel({
           />
         </View>
 
-        {data.root.kind === "office" && <WorkFinancialClearancePanel root={data.root.id} node={node.id}
-          readOnly={effectiveReadOnly || isHold} onSaved={async () => saved(await fetchWorkTree(data.root.id))}/>}
+        {data.root.kind === "office" && (
+          <WorkFinancialClearancePanel
+            root={data.root.id}
+            node={node.id}
+            entityTitle={node.title}
+            readOnly={effectiveReadOnly || isHold}
+            onSaved={async () => saved(await fetchWorkTree(data.root.id))}
+          />
+        )}
         {!!proposalId && workSubmissions}
         {/* Schedule */}
         <BentoScheduleCards

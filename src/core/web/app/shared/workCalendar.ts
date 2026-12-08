@@ -1,7 +1,7 @@
 /** Date-only values keep their calendar day; instants are displayed in the workspace timezone. */
 export function workDay(
   value: string | Date | number | undefined | null,
-  timezone = "Asia/Singapore",
+  timezone = "Asia/Manila",
 ): number | null {
   if (value == null || value === "") return null;
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -34,10 +34,10 @@ export function workDateLabel(
   const day = workDay(value, timezone);
   return day === null
     ? "Date not set"
-    : new Intl.DateTimeFormat("en-GB", {
+    : new Intl.DateTimeFormat("en-US", {
         timeZone: "UTC",
-        day: "numeric",
-        month: "short",
+        month: "2-digit",
+        day: "2-digit",
         year: "numeric",
       }).format(new Date(day * 86400000));
 }

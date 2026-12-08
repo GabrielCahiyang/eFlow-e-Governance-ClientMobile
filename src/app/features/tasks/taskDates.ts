@@ -2,6 +2,7 @@ import {
   getPhilippineCalendarDate,
   isCalendarDate,
 } from "../../../core/web/app/shared/calendarDates";
+import { formatManilaDate } from "../../../core/web/app/shared/calendarDisplay";
 import { workDay } from "../../../core/web/app/shared/workCalendar";
 import type { Task } from "../../../core/web/app/features/tasks/taskTypes";
 import { PublicMessageError } from "../../shared/userMessages";
@@ -42,11 +43,7 @@ export function taskDatePatch(
   };
 }
 
-const dateFormat = new Intl.DateTimeFormat("en-PH", {
-  timeZone: "UTC", year: "numeric", month: "short", day: "numeric",
-});
-
 export function taskDateLabel(value?: string | null) {
   const date = taskCalendarDate(value);
-  return date ? dateFormat.format(Date.parse(date)) : "—";
+  return date ? formatManilaDate(date, "—") : "—";
 }

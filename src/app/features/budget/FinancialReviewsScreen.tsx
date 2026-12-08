@@ -25,11 +25,14 @@ import { useFacts } from "../../shared/useFacts";
 import { useAction } from "../../shared/useAction";
 import { getAssignedIndependentReviews } from "../../../core/web/app/features/budget/services/independentReviewService";
 import { createReceiptSignedUrl } from "../../../core/web/app/features/budget/services/budgetService";
+import { fetchPendingAssignmentReceiptReviews } from "../../../core/web/app/features/budget/services/workCashAssignmentService";
+import { AssignmentReceiptReviewsCard } from "./AssignmentReceiptReviewsCard";
 import { SettlementPanel } from "./SettlementPanel";
 import { getStaffingReviewPackage } from "./staffingEscalation";
 import { createLiveRefreshController } from "../../shared/liveUpdates";
 import { createPostgresChannel } from "../../shared/postgresChannel";
 import { cashRequestReference } from "./mobileFinanceScope";
+import { hasAccountingExecutionAccess } from "../../shared/roleAccess";
 import { supabase } from "../../../platform/supabase";
 import { nativeWindow } from "../../../platform/webRuntime";
 
@@ -37,7 +40,7 @@ export function FinancialReviewsScreen({
   recordId,
   recordType,
 }: { recordId?: string; recordType?: string } = {}) {
-  const { profile, organization } = useAuth();
+  const { profile, organization, can } = useAuth();
   const palette = useTheme();
   const { isDark } = useAppearance();
   const { fontScale, width } = useWindowDimensions();
@@ -46,6 +49,11 @@ export function FinancialReviewsScreen({
   const staffing = recordType === "settlement_staffing";
   const actor = profile?.id;
   const office = profile?.org_id;
+  const canSettleAssignments = hasAccountingExecutionAccess(
+    profile,
+    can,
+    "accounting.settle_liquidation",
+  );
   const facts = useFacts(
       `assigned-review-packages:${actor}:${office}:${staffing ? recordId : "assigned"}`,
       async () => {
@@ -58,11 +66,26 @@ export function FinancialReviewsScreen({
       !!actor &&
         (!staffing || !!(recordId && office && profile?.role === "head")),
     ),
+    assignmentReviews = useFacts(
+      `assigned-work-receipt-reviews:${actor}:${office}`,
+      async () => {
+        if (typeof supabase.rpc !== "function") return [];
+        try {
+          return await fetchPendingAssignmentReceiptReviews(office!);
+        } catch {
+          return [];
+        }
+      },
+      !staffing && !!actor && !!office && canSettleAssignments,
+    ),
     action = useAction();
   useEffect(() => {
     if (!actor || (staffing && profile?.role !== "head")) return;
     const live = createLiveRefreshController({
-      onRefresh: () => void facts.refresh(),
+      onRefresh: () => {
+        void facts.refresh();
+        void assignmentReviews.refresh();
+      },
       debounceMs: 250,
       hasRealtime: true,
     });
@@ -90,28 +113,45 @@ export function FinancialReviewsScreen({
       )
       .subscribe(live.onChannelStatus);
     nativeWindow.addEventListener("eflow:finance-updated", refresh);
+    nativeWindow.addEventListener("eflow:subtask-budget-changed", refresh);
+    nativeWindow.addEventListener("eflow:expenses-updated", refresh);
     return () => {
       live.dispose();
       nativeWindow.removeEventListener("eflow:finance-updated", refresh);
+      nativeWindow.removeEventListener("eflow:subtask-budget-changed", refresh);
+      nativeWindow.removeEventListener("eflow:expenses-updated", refresh);
       void supabase.removeChannel(channel);
     };
-  }, [actor, facts.refresh, profile?.role, recordId, staffing]);
+  }, [actor, assignmentReviews.refresh, facts.refresh, profile?.role, recordId, staffing]);
   const packages = facts.data?.filter(
     (pack) =>
       !recordId ||
       pack.liquidation.id === recordId ||
       pack.context?.review?.id === recordId,
   );
+  const visibleAssignmentReviews = !staffing
+    ? (assignmentReviews.data ?? []).filter(
+        (item) => !recordId || item.assignmentId === recordId,
+      )
+    : [];
+  const refreshAll = async () => {
+    await Promise.all([facts.refresh(), assignmentReviews.refresh()]);
+  };
   return (
     <Screen
       compact
       title={staffing ? "Escalated settlement" : "Assigned financial reviews"}
+      onRefresh={refreshAll}
     >
       {facts.error ? (
         <ErrorState error={facts.error} retry={() => void facts.refresh()} />
-      ) : facts.loading && !facts.data ? (
+      ) : (facts.loading && !facts.data) ||
+        (!staffing &&
+          canSettleAssignments &&
+          assignmentReviews.loading &&
+          !assignmentReviews.data) ? (
         <Loading label="Loading assigned review packages" layout="review" />
-      ) : !packages?.length ? (
+      ) : !packages?.length && !visibleAssignmentReviews.length ? (
         <Empty
           compact
           kind={recordId ? "budget" : "complete"}
@@ -122,7 +162,15 @@ export function FinancialReviewsScreen({
           }
         />
       ) : (
-        packages.map((pack) => {
+        <>
+          {visibleAssignmentReviews.length > 0 && (
+            <AssignmentReceiptReviewsCard
+              items={visibleAssignmentReviews}
+              canSettle={canSettleAssignments}
+              onChanged={refreshAll}
+            />
+          )}
+          {(packages ?? []).map((pack) => {
           const yearSuffix = "year" in pack ? ` · FY ${pack.year}` : "";
           const officeLabel =
             staffing && organization?.name ? `${mobileOfficeLabel(organization.name)} · ` : "";
@@ -182,6 +230,14 @@ export function FinancialReviewsScreen({
                 </View>
 
                 <View style={s.heroFooter}>
+                  {pack.liquidation.returnedAmount > 0 && (
+                    <Text style={[s.heroFooterText, { fontWeight: "700", marginBottom: 3 }]}>
+                      Unused cash to return: {peso(pack.liquidation.returnedAmount)}
+                      {pack.liquidation.refundReceiptNumber
+                        ? ` · Refund OR #${pack.liquidation.refundReceiptNumber}`
+                        : ""}
+                    </Text>
+                  )}
                   <Text style={s.heroFooterText}>
                     {staffing
                       ? `${officeLabel}Escalated independent settlement${yearSuffix}`
@@ -290,11 +346,12 @@ export function FinancialReviewsScreen({
               <SettlementPanel
                 request={pack.request}
                 liquidation={pack.liquidation}
-                onSaved={facts.refresh}
+                onSaved={refreshAll}
               />
             </View>
           );
-        })
+        })}
+        </>
       )}
       {!!action.error && <ErrorState context="action" error={action.error} />}
     </Screen>

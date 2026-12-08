@@ -30,3 +30,13 @@ jest.mock("expo-secure-store", () => ({
   deleteItemAsync: jest.fn(),
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: "device",
 }));
+jest.mock("expo-audio", () => ({
+  createAudioPlayer: jest.fn(() => ({
+    volume: 1,
+    play: jest.fn(),
+    pause: jest.fn(),
+    seekTo: jest.fn(async () => {}),
+    release: jest.fn(),
+  })),
+  setAudioModeAsync: jest.fn(async () => {}),
+}));

@@ -90,3 +90,15 @@ export function useMobileWorkFeed() {
   if (!facts) throw new Error("WorkFeedProvider is missing");
   return facts;
 }
+
+/**
+ * Live contextual leadership check from WorkFeedProvider: returns true whenever
+ * the current actor actively leads any Task, Subtask, or Project in their work
+ * feed, without requiring a permanent head/reviewer role. Safe outside provider.
+ */
+export function useHasLeadingWork(): boolean {
+  const facts = useContext(Context);
+  const rows = facts?.data?.rows;
+  if (!rows?.length) return false;
+  return rows.some((row) => row.leading === true);
+}

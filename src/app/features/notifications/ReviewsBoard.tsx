@@ -1,9 +1,19 @@
-import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
+import AlertTriangle from "lucide-react-native/icons/triangle-alert";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import ClipboardCheck from "lucide-react-native/icons/clipboard-check";
 import Clock from "lucide-react-native/icons/clock";
+import FolderKanban from "lucide-react-native/icons/folder-kanban";
+import GitBranch from "lucide-react-native/icons/git-branch";
 import ShieldCheck from "lucide-react-native/icons/shield-check";
+import Users from "lucide-react-native/icons/users";
 import { Card, PageHeader } from "../../components/ui";
 import { FilterChip } from "../../components/ui/FilterChip";
 import { SearchField } from "../../components/ui/Fields";
@@ -11,14 +21,23 @@ import { Text } from "../../components/ui/Typography";
 import { useAppearance, useTheme } from "../../components/ui/Appearance";
 import { withOpacity } from "../../components/ui/theme";
 
-export type ReviewKind = "all" | "task" | "subtask" | "personal" | "financial";
+export type ReviewKind =
+  | "all"
+  | "task"
+  | "subtask"
+  | "project"
+  | "financial"
+  | "request"
+  | "personal";
 
 export const reviewKinds: { kind: ReviewKind; label: string }[] = [
   { kind: "all", label: "All" },
   { kind: "task", label: "Tasks" },
   { kind: "subtask", label: "Subtasks" },
-  { kind: "personal", label: "Personal" },
+  { kind: "project", label: "Projects" },
   { kind: "financial", label: "Financial" },
+  { kind: "request", label: "Requests" },
+  { kind: "personal", label: "Personal" },
 ];
 
 export type DecisionItem = {
@@ -27,6 +46,11 @@ export type DecisionItem = {
   title: string;
   context: string;
   cashBlocked?: boolean;
+  workflowStage?: string;
+  workflowQuorum?: string;
+  workflowAmountLabel?: string;
+  workflowDueLabel?: string;
+  workflowOverdue?: boolean;
 };
 
 export function ReviewsHeader({
@@ -60,13 +84,24 @@ export function ReviewsSummaryHero({ items }: { items: DecisionItem[] }) {
 
   const taskCount = items.filter((d) => d.kind === "task").length;
   const subtaskCount = items.filter((d) => d.kind === "subtask").length;
+  const projectCount = items.filter((d) => d.kind === "project").length;
+  const requestCount = items.filter((d) => d.kind === "request").length;
   const personalCount = items.filter((d) => d.kind === "personal").length;
-  const workCount = taskCount + subtaskCount + personalCount;
+  const workCount =
+    taskCount + subtaskCount + projectCount + requestCount + personalCount;
   const financialCount = items.filter((d) => d.kind === "financial").length;
 
   const workParts = [
     taskCount ? `${taskCount} ${taskCount === 1 ? "task" : "tasks"}` : null,
-    subtaskCount ? `${subtaskCount} ${subtaskCount === 1 ? "subtask" : "subtasks"}` : null,
+    subtaskCount
+      ? `${subtaskCount} ${subtaskCount === 1 ? "subtask" : "subtasks"}`
+      : null,
+    projectCount
+      ? `${projectCount} ${projectCount === 1 ? "project" : "projects"}`
+      : null,
+    requestCount
+      ? `${requestCount} ${requestCount === 1 ? "request" : "requests"}`
+      : null,
     personalCount ? `${personalCount} personal` : null,
   ].filter(Boolean);
 
@@ -99,7 +134,7 @@ export function ReviewsSummaryHero({ items }: { items: DecisionItem[] }) {
           <Text style={s.heroSub}>
             {financialCount === 0
               ? "None pending"
-              : `${financialCount} ${financialCount === 1 ? "receipt package" : "receipt packages"}`}
+              : `${financialCount} ${financialCount === 1 ? "financial item" : "financial items"}`}
           </Text>
         </View>
       </View>
@@ -143,7 +178,9 @@ export function ReviewsFilterBar({
             count={countFor(kind)}
             showZeroCount
             selected={reviewKind === kind}
-            accessibilityLabel={kind === "all" ? "All reviews" : `${label} reviews`}
+            accessibilityLabel={
+              kind === "all" ? "All reviews" : `${label} reviews`
+            }
             onPress={() => onSelectKind(kind)}
           />
         ))}
@@ -162,12 +199,7 @@ function ReviewKindPill({
   const palette = useTheme();
   if (cashBlocked) {
     return (
-      <View
-        style={[
-          s.catPill,
-          { backgroundColor: palette.warningSoft },
-        ]}
-      >
+      <View style={[s.catPill, { backgroundColor: palette.warningSoft }]}>
         <Clock size={11} color={palette.warning} />
         <Text style={[s.catText, { color: palette.warning }]}>
           Waiting cash
@@ -177,15 +209,39 @@ function ReviewKindPill({
   }
   const spec =
     kind === "financial"
-      ? { label: "Financial", bg: palette.successSoft, fg: palette.success, Icon: ShieldCheck }
-      : kind === "personal"
-        ? { label: "Personal", bg: palette.blueSoft, fg: palette.blue, Icon: undefined }
-        : {
-            label: kind === "subtask" ? "Subtask" : "Task",
-            bg: palette.reviewSoft,
-            fg: palette.review,
-            Icon: undefined,
-          };
+      ? {
+          label: "Financial",
+          bg: palette.successSoft,
+          fg: palette.success,
+          Icon: ShieldCheck,
+        }
+      : kind === "project"
+        ? {
+            label: "Project",
+            bg: palette.primarySoft,
+            fg: palette.primary,
+            Icon: FolderKanban,
+          }
+        : kind === "request"
+          ? {
+              label: "Request",
+              bg: palette.blueSoft,
+              fg: palette.blue,
+              Icon: GitBranch,
+            }
+          : kind === "personal"
+            ? {
+                label: "Personal",
+                bg: palette.blueSoft,
+                fg: palette.blue,
+                Icon: undefined,
+              }
+            : {
+                label: kind === "subtask" ? "Subtask" : "Task",
+                bg: palette.reviewSoft,
+                fg: palette.review,
+                Icon: undefined,
+              };
   return (
     <View style={[s.catPill, { backgroundColor: spec.bg }]}>
       {spec.Icon && <spec.Icon size={11} color={spec.fg} />}
@@ -212,38 +268,134 @@ export function ReviewsQueueCard<T extends DecisionItem>({
       badge={`${items.length} pending`}
     >
       <View style={s.rowsList}>
-        {items.map((decision) => (
-          <Pressable
-            key={decision.key}
-            accessibilityRole="button"
-            accessibilityLabel={decision.title}
-            accessibilityHint={decision.context}
-            onPress={() => onOpen(decision)}
-            style={({ pressed }) => [
-              s.insetRow,
-              {
-                backgroundColor: pressed ? palette.primarySoft : insetBg,
-                borderColor: palette.border,
-              },
-            ]}
-          >
-            <View style={s.rowLine1}>
-              <Text style={[s.rowTitle, { color: palette.text }]}>
-                {decision.title}
-              </Text>
-              <ChevronRight size={16} color={palette.mutedLabel} />
-            </View>
-            <View style={s.rowLine2}>
-              <Text style={[s.rowCtx, { color: palette.mutedLabel }]}>
-                {decision.context}
-              </Text>
-              <ReviewKindPill
-                kind={decision.kind}
-                cashBlocked={decision.cashBlocked}
-              />
-            </View>
-          </Pressable>
-        ))}
+        {items.map((decision) => {
+          const hasWorkflowMeta = Boolean(
+            decision.workflowStage ||
+              decision.workflowQuorum ||
+              decision.workflowAmountLabel ||
+              decision.workflowDueLabel,
+          );
+          return (
+            <Pressable
+              key={decision.key}
+              accessibilityRole="button"
+              accessibilityLabel={decision.title}
+              accessibilityHint={decision.context}
+              onPress={() => onOpen(decision)}
+              style={({ pressed }) => [
+                s.insetRow,
+                {
+                  backgroundColor: pressed ? palette.primarySoft : insetBg,
+                  borderColor: palette.border,
+                },
+              ]}
+            >
+              <View style={s.rowLine1}>
+                <Text style={[s.rowTitle, { color: palette.text }]}>
+                  {decision.title}
+                </Text>
+                <ChevronRight size={16} color={palette.mutedLabel} />
+              </View>
+              <View style={s.rowLine2}>
+                <Text style={[s.rowCtx, { color: palette.mutedLabel }]}>
+                  {decision.context}
+                </Text>
+                <ReviewKindPill
+                  kind={decision.kind}
+                  cashBlocked={decision.cashBlocked}
+                />
+              </View>
+              {hasWorkflowMeta && (
+                <View style={s.wfMetaRow}>
+                  {Boolean(decision.workflowStage) && (
+                    <View
+                      style={[
+                        s.wfPill,
+                        {
+                          backgroundColor: palette.primarySoft,
+                          borderColor: withOpacity(palette.primary, 0.3),
+                        },
+                      ]}
+                    >
+                      <GitBranch size={10.5} color={palette.primary} />
+                      <Text
+                        style={[s.wfPillText, { color: palette.primary }]}
+                      >
+                        {decision.workflowStage}
+                      </Text>
+                    </View>
+                  )}
+                  {Boolean(decision.workflowQuorum) && (
+                    <View
+                      style={[
+                        s.wfPill,
+                        {
+                          backgroundColor: palette.blueSoft,
+                          borderColor: withOpacity(palette.blue, 0.3),
+                        },
+                      ]}
+                    >
+                      <Users size={10.5} color={palette.blue} />
+                      <Text style={[s.wfPillText, { color: palette.blue }]}>
+                        {decision.workflowQuorum}
+                      </Text>
+                    </View>
+                  )}
+                  {Boolean(decision.workflowAmountLabel) && (
+                    <View
+                      style={[
+                        s.wfPill,
+                        {
+                          backgroundColor: palette.warningSoft,
+                          borderColor: withOpacity(palette.warning, 0.35),
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[s.wfPillText, { color: palette.warning }]}
+                      >
+                        {decision.workflowAmountLabel}
+                      </Text>
+                    </View>
+                  )}
+                  {Boolean(decision.workflowDueLabel) && (
+                    <View
+                      style={[
+                        s.wfPill,
+                        {
+                          backgroundColor: decision.workflowOverdue
+                            ? palette.dangerSoft
+                            : palette.surface,
+                          borderColor: decision.workflowOverdue
+                            ? withOpacity(palette.danger, 0.4)
+                            : palette.border,
+                        },
+                      ]}
+                    >
+                      {decision.workflowOverdue ? (
+                        <AlertTriangle size={10.5} color={palette.danger} />
+                      ) : (
+                        <Clock size={10.5} color={palette.muted} />
+                      )}
+                      <Text
+                        style={[
+                          s.wfPillText,
+                          {
+                            color: decision.workflowOverdue
+                              ? palette.danger
+                              : palette.muted,
+                          },
+                        ]}
+                      >
+                        {decision.workflowDueLabel}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              )}
+            </Pressable>
+          );
+        })}
       </View>
     </Card>
   );
@@ -263,10 +415,30 @@ const s = StyleSheet.create({
   },
   heroStacked: {
     flexDirection: "column",
+    gap: 12,
   },
   heroCol: {
     flex: 1,
-    minWidth: 0,
+    gap: 3,
+  },
+  heroK: {
+    color: "rgba(255, 255, 255, 0.72)",
+    fontSize: 10.5,
+    fontWeight: "700",
+    letterSpacing: 0.7,
+    lineHeight: 14,
+  },
+  heroV: {
+    color: "#ffffff",
+    fontSize: 28,
+    fontWeight: "800",
+    lineHeight: 33,
+    letterSpacing: -0.6,
+  },
+  heroSub: {
+    color: "rgba(255, 255, 255, 0.8)",
+    fontSize: 12,
+    lineHeight: 16,
   },
   heroDivider: {
     width: 1,
@@ -276,78 +448,85 @@ const s = StyleSheet.create({
     height: 1,
     backgroundColor: "rgba(255, 255, 255, 0.16)",
   },
-  heroK: {
-    fontSize: 10.5,
-    fontWeight: "700",
-    letterSpacing: 0.7,
-    color: "rgba(219, 234, 254, 0.78)",
-  },
-  heroV: {
-    fontSize: 21,
-    fontWeight: "800",
-    color: "#ffffff",
-    marginTop: 3,
-    fontVariant: ["tabular-nums"],
-  },
-  heroSub: {
-    fontSize: 11.5,
-    fontWeight: "500",
-    color: "rgba(219, 234, 254, 0.82)",
-    marginTop: 2,
-  },
   filterCluster: {
-    gap: 9,
+    gap: 8,
   },
   tabsRow: {
     flexDirection: "row",
+    alignItems: "center",
     gap: 8,
-    paddingVertical: 1,
+    paddingRight: 8,
   },
   rowsList: {
     gap: 8,
   },
   insetRow: {
-    borderRadius: 14,
+    borderRadius: 12,
     borderWidth: 1,
-    padding: 13,
-    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    gap: 6,
   },
   rowLine1: {
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
     justifyContent: "space-between",
     gap: 10,
   },
   rowTitle: {
-    flex: 1,
     fontSize: 14,
-    fontWeight: "700",
     lineHeight: 19,
+    fontWeight: "700",
+    flex: 1,
   },
   rowLine2: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 8,
     flexWrap: "wrap",
+    gap: 8,
   },
   rowCtx: {
+    fontSize: 12,
+    lineHeight: 16,
     flex: 1,
-    minWidth: 130,
-    fontSize: 12.5,
-    lineHeight: 17,
+    minWidth: 120,
   },
   catPill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
     paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingVertical: 2.5,
     borderRadius: 999,
   },
   catText: {
     fontSize: 11,
-    fontWeight: "700",
     lineHeight: 14,
+    fontWeight: "700",
+  },
+  wfMetaRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 2,
+  },
+  wfPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    maxWidth: "100%",
+  },
+  wfPillText: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+    flexShrink: 1,
   },
 });

@@ -179,7 +179,6 @@ export function peopleDelivery(
         ),
       ),
       revisions: own.reduce((n, r) => n + r.revisions, 0),
-      estimatedHours: own.reduce((n, r) => n + (r.task.estimatedHours || 0), 0),
     };
   });
 }
@@ -203,8 +202,9 @@ export function completionTrend(rows: TaskAnalytic[], now = Date.now()) {
       from: new Date(from).toISOString().slice(0, 10),
       to: new Date(to - 1).toISOString().slice(0, 10),
       label: new Date(from).toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        year: "numeric",
         timeZone: "UTC",
       }),
       count: tasks.length,

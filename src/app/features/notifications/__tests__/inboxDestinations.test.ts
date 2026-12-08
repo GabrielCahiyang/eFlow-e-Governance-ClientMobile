@@ -147,3 +147,126 @@ test("the Inbox bell update preserves the exact conversation and mentioned messa
     });
   expect(inboxUpdateRoute(mention, "admin")).toBeUndefined();
 });
+
+test("workflow stage, project approval/funding/closeout, and security notifications resolve to exact native destinations", () => {
+  // General workflow approval falls through cleanly to Reviews tab
+  expect(
+    inboxUpdateRoute(
+      {
+        ...update,
+        taskId: undefined,
+        projectId: undefined,
+        type: "workflow_approval",
+        entityType: "workflow_token",
+        title: "Approval requested",
+      },
+      "member",
+    ),
+  ).toEqual({ name: "inbox", view: "decisions", title: "Reviews" });
+
+  // Workflow approval tied to a task routes directly to task review
+  expect(
+    inboxUpdateRoute(
+      {
+        ...update,
+        type: "workflow_approval",
+        entityType: "workflow_token",
+        title: "Stage 1 review required",
+      },
+      "member",
+    ),
+  ).toEqual({
+    name: "task",
+    id: "root",
+    projectId: "project",
+    nodeId: undefined,
+    view: "review",
+  });
+
+  // Project opening approval & completion review route to the exact project
+  expect(
+    inboxUpdateRoute(
+      {
+        ...update,
+        taskId: undefined,
+        type: "project_approval_request",
+        entityType: "project_approval",
+        title: "Project awaiting approval",
+      },
+      "head",
+    ),
+  ).toEqual({ name: "project", id: "project" });
+
+  expect(
+    inboxUpdateRoute(
+      {
+        ...update,
+        taskId: undefined,
+        type: "approval_needed",
+        entityType: "project_completion_review",
+        title: "Project completion ready",
+      },
+      "head",
+    ),
+  ).toEqual({ name: "project", id: "project" });
+
+  // Project funding certification routes to project budget tab or accounting releases
+  expect(
+    inboxUpdateRoute(
+      {
+        ...update,
+        taskId: undefined,
+        type: "project_funding_certification",
+        financialRecordType: "project_funding",
+        financialRecordId: "pf-1",
+      },
+      "accounting_staff",
+    ),
+  ).toEqual({ name: "project", id: "project", view: "budget" });
+
+  // Office petty cash notification routes directly to native Office Petty Cash screen
+  expect(
+    inboxUpdateRoute(
+      {
+        ...update,
+        taskId: undefined,
+        projectId: undefined,
+        type: "petty_cash_request",
+        financialRecordType: "office_petty_cash",
+        financialRecordId: "opc-9",
+        orgId: "office-1",
+      },
+      "head",
+    ),
+  ).toEqual({
+    name: "financial_reviews",
+    recordType: "office_petty_cash",
+    recordId: "opc-9",
+    financialOfficeId: "office-1",
+  });
+
+  // Security new sign-in alert opens native Security settings; admin-only alert returns undefined
+  expect(
+    inboxUpdateRoute(
+      {
+        ...update,
+        taskId: undefined,
+        projectId: undefined,
+        type: "security_new_sign_in",
+      },
+      "member",
+    ),
+  ).toEqual({ name: "settings", view: "security", title: "Security" });
+
+  expect(
+    inboxUpdateRoute(
+      {
+        ...update,
+        taskId: undefined,
+        projectId: undefined,
+        type: "security_alert",
+      },
+      "head",
+    ),
+  ).toBeUndefined();
+});

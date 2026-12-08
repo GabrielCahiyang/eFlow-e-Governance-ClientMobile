@@ -24,7 +24,10 @@ export async function enablePush(actor: string) {
   if (Platform.OS === "android")
     await Notifications.setNotificationChannelAsync("eflow-work", {
       name: "eFlow work updates",
-      importance: Notifications.AndroidImportance.DEFAULT,
+      importance: Notifications.AndroidImportance.HIGH,
+      sound: "eflow-bell-normal.wav",
+      vibrationPattern: [0, 140],
+      enableVibrate: true,
     });
   let permission = await Notifications.getPermissionsAsync();
   if (!permission.granted)

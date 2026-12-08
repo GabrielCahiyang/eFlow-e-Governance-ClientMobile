@@ -13,6 +13,8 @@ import {
 import { useFacts } from "../../shared/useFacts";
 import { supabase } from "../../../platform/supabase";
 import { draftStore } from "../../../platform/draftStore";
+import { nativeWindow } from "../../../platform/webRuntime";
+import { WORKFLOWS_CHANGED_EVENT } from "../../../core/web/app/features/workflows/services/workflowService";
 import type { EvidenceFile } from "../../../platform/evidenceFiles";
 import { EvidencePicker, evidenceIssue } from "./EvidencePicker";
 import { fetchWorkTree } from "../../../core/web/app/features/nested-work/services/workTreeService";
@@ -127,6 +129,8 @@ export function SubtaskCompletionSheet({
         local.current = attempt;
       }
       const hadRecovery = !!recovery.data;
+      let completedNow = false;
+      let submittedForApproval = false;
       setLocked(true);
       try {
         for (
@@ -155,8 +159,19 @@ export function SubtaskCompletionSheet({
           throw Object.assign(new Error(result.error.message), {
             code: result.error.code,
           });
-        const clearance = result.data?.status === "completed" ? undefined : await fetchWorkFinancialClearance(rootId, node.id);
-        if (result.data?.id !== node.id || (result.data?.status !== "completed" && !clearance?.workAccepted))
+        completedNow = result.data?.status === "completed";
+        const clearance = completedNow
+          ? undefined
+          : await fetchWorkFinancialClearance(rootId, node.id);
+        submittedForApproval = Boolean(
+          clearance?.completionSubmitted && !clearance?.workAccepted,
+        );
+        if (
+          result.data?.id !== node.id ||
+          (!completedNow &&
+            !clearance?.workAccepted &&
+            !clearance?.completionSubmitted)
+        )
           throw new PublicMessageError(
             "Completion could not be verified. Retry the saved request.",
           );
@@ -172,7 +187,16 @@ export function SubtaskCompletionSheet({
       clearDraft();
       setCommitted(true);
       await draftStore.remove(actorId, scope).catch(() => {});
-      toast("Work recorded. Any outstanding financial clearance remains required.", "success");
+      nativeWindow.dispatchEvent({ type: "eflow:work-updated" });
+      nativeWindow.dispatchEvent({ type: WORKFLOWS_CHANGED_EVENT });
+      toast(
+        completedNow
+          ? "Subtask completed."
+          : submittedForApproval
+            ? "Submitted for approval."
+            : "Work recorded. Any outstanding financial clearance remains required.",
+        "success",
+      );
     }
     try {
       await onSaved(await fetchWorkTree(rootId));

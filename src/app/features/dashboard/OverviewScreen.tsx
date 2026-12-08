@@ -51,6 +51,13 @@ import { HomeBody, HomeHero, HomeHeroStats } from "./HomeHero";
 import { HeadTodayCard } from "./HeadTodayCard";
 import { inboxUpdateRoute } from "../notifications/inboxDestinations";
 import type { Notification } from "../../../core/web/app/services/notificationService";
+import { WORKFLOWS_CHANGED_EVENT } from "../../../core/web/app/features/workflows/services/workflowService";
+import {
+  formatWorkflowQueueMeta,
+  pendingWorkflowRoute,
+  usePendingWorkflowApprovals,
+  workflowEntityDedupKey,
+} from "../workflows";
 
 export function OverviewScreen({ navigate }: { navigate: Navigate }) {
   const { profile } = useAuth();
@@ -141,28 +148,40 @@ function HeadHome({ navigate }: { navigate: Navigate }) {
     () => assignedFinanceReviews(actor, office!),
     !!actor && !!office,
   );
+  const pendingWorkflows = usePendingWorkflowApprovals(actor, false, !!actor);
   useEffect(() => {
     if (!office) return;
     const refresh = () => {
       void progress.refresh();
       void cash.refresh();
       void reviews.refresh();
+      void pendingWorkflows.refresh();
     };
     const refreshFinance = () => {
       void cash.refresh();
       void reviews.refresh();
+      void pendingWorkflows.refresh();
     };
     const cleanup = projects.map(({ id }) =>
       netProjectUpdates(id, () => void progress.refresh()),
     );
     nativeWindow.addEventListener("eflow:work-updated", refresh);
     nativeWindow.addEventListener("eflow:finance-updated", refreshFinance);
+    nativeWindow.addEventListener(WORKFLOWS_CHANGED_EVENT, refresh);
     return () => {
       cleanup.forEach((dispose) => dispose());
       nativeWindow.removeEventListener("eflow:work-updated", refresh);
       nativeWindow.removeEventListener("eflow:finance-updated", refreshFinance);
+      nativeWindow.removeEventListener(WORKFLOWS_CHANGED_EVENT, refresh);
     };
-  }, [office, scopeKey, progress.refresh, cash.refresh, reviews.refresh]);
+  }, [
+    office,
+    scopeKey,
+    progress.refresh,
+    cash.refresh,
+    reviews.refresh,
+    pendingWorkflows.refresh,
+  ]);
   const taskReviews = (rows ?? []).flatMap((row) => {
     const task = row.task,
       submission = task?.latestSubmission;
@@ -202,21 +221,63 @@ function HeadHome({ navigate }: { navigate: Navigate }) {
   const reviewed = new Set(
     taskReviews.map((row) => row.key.slice("review:".length)),
   );
-  const attention = [
+  const existingWfKeys = new Set<string>();
+  for (const row of taskReviews) {
+    if (row.route.name === "task" && row.route.id) {
+      existingWfKeys.add(workflowEntityDedupKey("task_submission", row.route.id));
+    }
+  }
+  for (const row of !cash.error ? (cash.data ?? []) : []) {
+    if (row.route.recordId) {
+      existingWfKeys.add(
+        workflowEntityDedupKey("petty_cash_request", row.route.recordId),
+      );
+    }
+  }
+  const workflowDecisions = (!pendingWorkflows.error
+    ? pendingWorkflows.pending
+    : []
+  )
+    .filter(
+      (item) =>
+        !existingWfKeys.has(
+          workflowEntityDedupKey(item.entityType, item.entityId),
+        ),
+    )
+    .map((item) => {
+      const meta = formatWorkflowQueueMeta(item);
+      return {
+        key: "wf:" + item.tokenId,
+        title: item.entityTitle,
+        description: [
+          "Action required · " + meta.stageLabel,
+          meta.dueLabel || item.officeName,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        route:
+          pendingWorkflowRoute(item, "head") ??
+          ({ name: "inbox", view: "decisions", title: "Reviews" } as AppRoute),
+        priority: meta.overdue ? 1 : 2,
+        sort: meta.sortMs,
+      };
+    });
+  const allAttention = [
     ...taskReviews,
     ...signals.attention.filter(
       (row) => row.priority <= 2 && !reviewed.has(row.key),
     ),
     ...(!cash.error ? (cash.data ?? []) : []),
     ...(!reviews.error ? (reviews.data ?? []) : []),
-  ]
-    .sort(
-      (a, b) =>
-        a.priority - b.priority ||
-        a.sort - b.sort ||
-        a.key.localeCompare(b.key),
-    )
-    .slice(0, 3);
+    ...workflowDecisions,
+  ].sort(
+    (a, b) =>
+      a.priority - b.priority ||
+      a.sort - b.sort ||
+      a.key.localeCompare(b.key),
+  );
+  const attentionTotal = allAttention.length;
+  const attention = allAttention.slice(0, 3);
   const incomplete =
     !!(
       showWork &&
@@ -225,11 +286,13 @@ function HeadHome({ navigate }: { navigate: Navigate }) {
         work.data?.unavailable?.length)
     ) ||
     !!cash.error ||
-    !!reviews.error;
+    !!reviews.error ||
+    !!pendingWorkflows.error;
   const waiting =
     (showWork && !rows && work.loading) ||
     (cash.loading && !cash.data) ||
-    (reviews.loading && !reviews.data);
+    (reviews.loading && !reviews.data) ||
+    (pendingWorkflows.loading && !pendingWorkflows.data);
   const refresh = async () => {
     await Promise.all([
       workspace.refresh(),
@@ -237,6 +300,7 @@ function HeadHome({ navigate }: { navigate: Navigate }) {
       progress.refresh(),
       cash.refresh(),
       reviews.refresh(),
+      pendingWorkflows.refresh(),
     ]);
   };
   const palette = useTheme();
@@ -285,8 +349,8 @@ function HeadHome({ navigate }: { navigate: Navigate }) {
               {
                 key: "decisions",
                 label: "Decisions",
-                value: attention.length,
-                accessibilityLabel: `${attention.length} decision${attention.length === 1 ? "" : "s"} awaiting your action`,
+                value: attentionTotal,
+                accessibilityLabel: `${attentionTotal} decision${attentionTotal === 1 ? "" : "s"} awaiting your action`,
               },
               {
                 key: "risk",
@@ -314,7 +378,7 @@ function HeadHome({ navigate }: { navigate: Navigate }) {
       ) : (
         <>
           <HeadTodayCard
-            attentionCount={attention.length}
+            attentionCount={attentionTotal}
             decisions={attention.map((row, index) => (
               <DecisionCard
                 key={row.key}
@@ -436,6 +500,7 @@ function MemberHome({ navigate }: { navigate: Navigate }) {
     () => fetchInboxUpdatePage(actor, false),
     !!actor,
   );
+  const pendingWorkflows = usePendingWorkflowApprovals(actor, false, !!actor);
   const palette = useTheme();
   const hasUrgentAction = (data?.overdue ?? 0) > 0;
 
@@ -444,6 +509,7 @@ function MemberHome({ navigate }: { navigate: Navigate }) {
       workspace.refresh(),
       feed.refresh(),
       updates.refresh(),
+      pendingWorkflows.refresh(),
     ]);
   };
 
@@ -451,14 +517,40 @@ function MemberHome({ navigate }: { navigate: Navigate }) {
     const reload = () => {
       void feed.refresh();
       void updates.refresh();
+      void pendingWorkflows.refresh();
     };
     nativeWindow.addEventListener("eflow:work-updated", reload);
     nativeWindow.addEventListener("eflow:inbox-updated", reload);
+    nativeWindow.addEventListener(WORKFLOWS_CHANGED_EVENT, reload);
     return () => {
       nativeWindow.removeEventListener("eflow:work-updated", reload);
       nativeWindow.removeEventListener("eflow:inbox-updated", reload);
+      nativeWindow.removeEventListener(WORKFLOWS_CHANGED_EVENT, reload);
     };
-  }, [feed.refresh, updates.refresh]);
+  }, [feed.refresh, updates.refresh, pendingWorkflows.refresh]);
+
+  const memberApprovals = (!pendingWorkflows.error
+    ? pendingWorkflows.pending
+    : []
+  ).map((item) => {
+    const meta = formatWorkflowQueueMeta(item);
+    return {
+      key: "member-wf:" + item.tokenId,
+      title: item.entityTitle,
+      description: [
+        "Action required · " + meta.stageLabel,
+        meta.dueLabel || item.officeName,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      route:
+        pendingWorkflowRoute(item, profile?.role || "member") ??
+        ({ name: "inbox", view: "decisions", title: "Reviews" } as AppRoute),
+      priority: meta.overdue ? 1 : 2,
+      sort: meta.sortMs,
+    };
+  });
+  const topMemberApprovals = memberApprovals.slice(0, 3);
 
   const recentUpdates = (updates.data?.items ?? []).slice(0, 3);
 
@@ -573,6 +665,30 @@ function MemberHome({ navigate }: { navigate: Navigate }) {
               />
             ) : null}
           </HomeSection>
+
+          {topMemberApprovals.length > 0 && (
+            <HomeSection
+              title="Pending approvals"
+              tone="warning"
+              icon={<ClipboardCheck size={15} color={palette.warning} />}
+              badge={String(memberApprovals.length)}
+              onAction={() =>
+                navigate({ name: "inbox", view: "decisions", title: "Reviews" })
+              }
+              actionAccessibilityLabel="See all pending approvals"
+            >
+              <HomeCard>
+                {topMemberApprovals.map((row, index) => (
+                  <DecisionCard
+                    key={row.key}
+                    row={row}
+                    isFirst={index === 0}
+                    navigate={navigate}
+                  />
+                ))}
+              </HomeCard>
+            </HomeSection>
+          )}
 
           {data && !incomplete && !!data.comingUp.length && (
             <HomeSection

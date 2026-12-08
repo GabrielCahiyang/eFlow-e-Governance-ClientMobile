@@ -1,59 +1,196 @@
 import {nativeWindow as __nativeWindow} from '../../../../../../platform/webRuntime';
 import { useCallback, useEffect, useRef, useState } from "react";
+import { evictQueryDomain, getQueryCacheGeneration, isDocumentVisible, loadWithQueryCache, readCachedQuery, } from "../../../shared/queryCache";
+import { subscribeWorkChanges } from "../../../shared/workChanges";
 import { ACCESS_CHANGED_EVENT } from "../../project-access";
 import { loadWorkFeed } from "../services/workFeedService";
 import type { WorkScope, WorkSnapshot } from "../types";
-export function useWorkFeed(userId: string, scope?: WorkScope) {
-    const key = JSON.stringify([
+import { isQueryAccessDenied } from "../../../shared/queryAccess";
+import { readableUiError } from "../../../shared/userFacingError";
+const WORK_FEED_DOMAIN = "work-feed";
+function workFeedCacheKey(userId: string, scope?: WorkScope) {
+    return JSON.stringify([
         userId,
         scope?.workspace.id || "all",
         scope?.workspace.timezone,
         scope?.projectIds?.slice().sort() ?? null,
     ]);
+}
+export function warmWorkFeed(userId: string, scope?: WorkScope) {
+    return loadWithQueryCache({
+        domain: WORK_FEED_DOMAIN,
+        scope: workFeedCacheKey(userId, scope),
+        fetcher: () => loadWorkFeed(userId, scope),
+    });
+}
+export function useWorkFeed(userId: string, scope?: WorkScope) {
+    const key = workFeedCacheKey(userId, scope);
+    const initialCached = readCachedQuery<WorkSnapshot>(WORK_FEED_DOMAIN, key);
     const [state, setState] = useState<{
         key: string;
         data?: WorkSnapshot;
         loading: boolean;
+        refreshing: boolean;
         error?: string;
-    }>({ key: "", loading: true });
+    }>(() => ({
+        key: initialCached.hit ? key : "",
+        data: initialCached.data,
+        loading: !initialCached.hit,
+        refreshing: false,
+    }));
     const generation = useRef(0);
     const inFlight = useRef<number | undefined>(undefined);
-    const refresh = useCallback(async () => {
+    const autoRetryTimer = useRef<number | undefined>(undefined);
+    const autoRetryCount = useRef(0);
+    const scopeRef = useRef(scope);
+    scopeRef.current = scope;
+    const userIdRef = useRef(userId);
+    userIdRef.current = userId;
+    const executeLoad = useCallback(async (forceRefresh: boolean, isAutoRetry = false) => {
+        if (autoRetryTimer.current !== undefined) {
+            clearTimeout(autoRetryTimer.current);
+            autoRetryTimer.current = undefined;
+        }
+        if (!isAutoRetry) {
+            autoRetryCount.current = 0;
+        }
         const token = ++generation.current;
+        const cacheGeneration = getQueryCacheGeneration();
+        const current = () => token === generation.current && cacheGeneration === getQueryCacheGeneration();
         inFlight.current = token;
-        setState((previous) => previous.key === key
-            ? { ...previous, loading: true, error: undefined }
-            : { key, loading: true });
+        const cached = !forceRefresh
+            ? readCachedQuery<WorkSnapshot>(WORK_FEED_DOMAIN, key)
+            : undefined;
+        setState((previous) => {
+            const existingData = previous.key === key ? previous.data : cached?.data;
+            return {
+                key,
+                data: existingData,
+                loading: !existingData,
+                refreshing: Boolean(existingData),
+                error: undefined,
+            };
+        });
         try {
-            const data = await loadWorkFeed(userId, scope);
-            if (token === generation.current)
-                setState({ key, data, loading: false });
+            const data = await loadWithQueryCache({
+                domain: WORK_FEED_DOMAIN,
+                scope: key,
+                ttlMs: 30000,
+                forceRefresh,
+                fetcher: () => loadWorkFeed(userIdRef.current, scopeRef.current),
+            });
+            if (current()) {
+                setState({ key, data, loading: false, refreshing: false });
+                if (data.retrying && autoRetryCount.current < 3) {
+                    autoRetryCount.current += 1;
+                    const delay = autoRetryCount.current * 2000;
+                    autoRetryTimer.current = __nativeWindow.setTimeout(() => {
+                        if (!inFlight.current && isDocumentVisible()) {
+                            void executeLoad(true, true);
+                        }
+                    }, delay);
+                }
+                else if (!data.retrying) {
+                    autoRetryCount.current = 0;
+                }
+            }
         }
         catch (error) {
-            if (token === generation.current)
-                setState({ key, loading: false, error: (error as Error).message });
+            if (current()) {
+                const denied = isQueryAccessDenied(error);
+                if (denied)
+                    evictQueryDomain(WORK_FEED_DOMAIN, key);
+                const rawMessage = (error as Error).message || "";
+                const isTimeout = !denied &&
+                    ((error as {
+                        code?: string;
+                    })?.code === "57014" ||
+                        /canceling statement due to statement timeout|statement timeout|upstream request timeout/i.test(rawMessage));
+                if (isTimeout && autoRetryCount.current < 3) {
+                    autoRetryCount.current += 1;
+                    const delay = autoRetryCount.current * 2000;
+                    setState((previous) => ({
+                        key,
+                        data: previous.key === key ? previous.data : undefined,
+                        loading: previous.key !== key || !previous.data,
+                        refreshing: Boolean(previous.key === key && previous.data),
+                        error: undefined,
+                    }));
+                    autoRetryTimer.current = __nativeWindow.setTimeout(() => {
+                        if (isDocumentVisible()) {
+                            void executeLoad(true, true);
+                        }
+                    }, delay);
+                    return;
+                }
+                setState(previous => ({
+                    key,
+                    data: !denied && previous.key === key ? previous.data : undefined,
+                    loading: false,
+                    refreshing: false,
+                    error: isTimeout
+                        ? readableUiError(error, "Couldn't load your work right now.", "read")
+                        : rawMessage,
+                }));
+            }
         }
         finally {
             if (inFlight.current === token)
                 inFlight.current = undefined;
         }
     }, [key]);
+    const refresh = useCallback(async () => {
+        await executeLoad(true);
+    }, [executeLoad]);
     useEffect(() => {
-        void refresh();
+        void executeLoad(false);
         const timer = __nativeWindow.setInterval(() => {
-            if (!inFlight.current && !__nativeWindow.document?.hidden)
-                void refresh();
+            if (!inFlight.current && isDocumentVisible())
+                void executeLoad(false);
         }, 30000);
-        __nativeWindow.addEventListener("focus", refresh);
-        __nativeWindow.addEventListener("eflow:work-updated", refresh);
-        __nativeWindow.addEventListener(ACCESS_CHANGED_EVENT, refresh);
+        const handleRefresh = () => {
+            void executeLoad(true);
+        };
+        const handleResume = () => {
+            if (!inFlight.current && isDocumentVisible())
+                void executeLoad(false);
+        };
+        const handleAccessChange = () => {
+            evictQueryDomain(WORK_FEED_DOMAIN, key);
+            setState({ key, loading: true, refreshing: false });
+            handleRefresh();
+        };
+        __nativeWindow.addEventListener("focus", handleResume);
+        __nativeWindow.addEventListener("online", handleResume);
+        const stopWorkChanges = subscribeWorkChanges(handleRefresh);
+        __nativeWindow.addEventListener(ACCESS_CHANGED_EVENT, handleAccessChange);
         return () => {
             ++generation.current;
-            __nativeWindow.clearInterval(timer);
-            __nativeWindow.removeEventListener("focus", refresh);
-            __nativeWindow.removeEventListener("eflow:work-updated", refresh);
-            __nativeWindow.removeEventListener(ACCESS_CHANGED_EVENT, refresh);
+            clearInterval(timer);
+            if (autoRetryTimer.current !== undefined) {
+                clearTimeout(autoRetryTimer.current);
+                autoRetryTimer.current = undefined;
+            }
+            __nativeWindow.removeEventListener("focus", handleResume);
+            __nativeWindow.removeEventListener("online", handleResume);
+            stopWorkChanges();
+            __nativeWindow.removeEventListener(ACCESS_CHANGED_EVENT, handleAccessChange);
         };
-    }, [refresh]);
-    return { ...(state.key === key ? state : { key, loading: true }), refresh };
+    }, [executeLoad, key]);
+    const currentCached = state.key !== key
+        ? readCachedQuery<WorkSnapshot>(WORK_FEED_DOMAIN, key)
+        : undefined;
+    return {
+        ...(state.key === key
+            ? state
+            : currentCached?.hit && currentCached.data
+                ? {
+                    key,
+                    data: currentCached.data,
+                    loading: false,
+                    refreshing: !currentCached.fresh,
+                }
+                : { key, loading: true, refreshing: false }),
+        refresh,
+    };
 }

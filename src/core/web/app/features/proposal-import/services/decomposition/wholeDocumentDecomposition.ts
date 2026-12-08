@@ -108,7 +108,6 @@ Required JSON shape:
         "methodology": ["Workshop"],
         "tasks": [{
           "title": "...", "description": "...",
-          "estimatedDuration": "2 days",
           "requiredSkills": ["facilitation", "data gathering"],
           "priority": "high"${recommendationSchema}${subtaskSchema}
           ,"budgetDecision": "missing",
@@ -143,7 +142,7 @@ Required JSON shape:
 
     if (!parsed || !hasHierarchyContent(parsed)) {
       throw new Error(
-        "DeepSeek returned a response that could not be parsed into a proposal hierarchy.",
+        "The AI returned a response that could not be parsed into a proposal hierarchy.",
       );
     }
 
@@ -214,7 +213,7 @@ Required JSON shape:
     console.error("Proposal decomposition failed:", error);
     throw error instanceof Error
       ? error
-      : new Error("DeepSeek could not decompose this proposal.");
+      : new Error("AI could not decompose this proposal.");
   }
 };
 

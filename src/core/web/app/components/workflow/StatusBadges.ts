@@ -1,5 +1,6 @@
 // Type declarations extracted from the web presentation module.
 
+
 // ─── Shared workflow status badges & tokens ──────────────────────
 // One source of truth for status → color mapping across Dept Head, Admin, and
 // Employee screens, so a "for_review" task looks identical everywhere.

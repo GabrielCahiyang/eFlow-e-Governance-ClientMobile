@@ -7,9 +7,11 @@ let pending: {
 } | null = null;
 const listeners = new Set<IntentListener>();
 const storageKey = (actorId: string) => `eflow.notification-intent.v1:${actorId}`;
-const kinds = new Set(['task', 'subtask', 'leading_task', 'task_review', 'subtask_review', 'announcement', 'team_intelligence', 'project', 'proposal', 'collaboration', 'budget']);
-const fields = ['notificationId', 'kind', 'taskId', 'projectId', 'proposalId', 'entityLabel', 'entityId', 'inspectorSection', 'financialRecordId', 'financialRecordType'] as const;
-const optionalFields = ['taskId', 'projectId', 'proposalId', 'entityLabel', 'entityId', 'financialRecordId', 'financialRecordType'] as const;
+const kinds = new Set(['task', 'subtask', 'leading_task', 'personal_work', 'task_review', 'subtask_review', 'project_approval', 'project_completion_review', 'announcement', 'team_intelligence', 'project', 'membership_review', 'proposal', 'collaboration', 'conversation', 'budget', 'workflow']);
+const projectTabs = new Set(['tasks', 'reviews', 'members', 'budget', 'analytics', 'settings']);
+const proposalTabs = new Set(['overview', 'approvals', 'governance']);
+const fields = ['notificationId', 'kind', 'taskId', 'projectId', 'proposalId', 'entityLabel', 'entityId', 'inspectorSection', 'financialRecordId', 'financialRecordType', 'conversationId', 'conversationMessageId', 'projectTab', 'proposalTab'] as const;
+const optionalFields = ['taskId', 'projectId', 'proposalId', 'entityLabel', 'entityId', 'financialRecordId', 'financialRecordType', 'conversationId', 'conversationMessageId'] as const;
 function read(actorId: string): NotificationNavigationIntent | null {
     try {
         if (typeof __nativeWindow === 'undefined')
@@ -25,6 +27,16 @@ function read(actorId: string): NotificationNavigationIntent | null {
             if (!['work', 'review'].includes(value.intent.inspectorSection))
                 return null;
             intent.inspectorSection = value.intent.inspectorSection;
+        }
+        if (value.intent.projectTab !== undefined) {
+            if (!projectTabs.has(value.intent.projectTab))
+                return null;
+            intent.projectTab = value.intent.projectTab;
+        }
+        if (value.intent.proposalTab !== undefined) {
+            if (!proposalTabs.has(value.intent.proposalTab))
+                return null;
+            intent.proposalTab = value.intent.proposalTab;
         }
         for (const field of optionalFields) {
             const part = value.intent[field];

@@ -1,7 +1,7 @@
 import { Text } from "../../components/ui/Typography";
 import { recordedPeso } from "../../components/ui/theme";
 import { statusLabel } from "../../shared/statusLabels";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Linking, Pressable, StyleSheet, useWindowDimensions } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import Banknote from "lucide-react-native/icons/banknote";
@@ -12,12 +12,15 @@ import ChevronUp from "lucide-react-native/icons/chevron-up";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import Clock from "lucide-react-native/icons/clock";
+import Clock3 from "lucide-react-native/icons/clock-3";
 import FileText from "lucide-react-native/icons/file-text";
+import GitBranch from "lucide-react-native/icons/git-branch";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
 import ImageIcon from "lucide-react-native/icons/image";
 import Receipt from "lucide-react-native/icons/receipt";
 import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import Upload from "lucide-react-native/icons/upload";
+import Users from "lucide-react-native/icons/users";
 import X from "lucide-react-native/icons/x";
 import {
   Button,
@@ -30,7 +33,6 @@ import {
   Notice,
   Sheet,
   Status,
-  colors,
   dateLabel,
   peso,
   withOpacity,
@@ -56,7 +58,27 @@ import { SettlementPanel } from "./SettlementPanel";
 import { useFinancialAction } from "./useFinancialCommand";
 import { FinancialCancelled } from "./financialReceipt";
 import { isAppointedOfficeHead } from "../../../core/web/app/shared/officeAuthority";
-import { cashRequestAmount, cashRequestReference } from "./mobileFinanceScope";
+import { isAdminRole } from "../../../core/web/app/shared/roles";
+import { hasAccountingExecutionAccess } from "../../shared/roleAccess";
+import { formatManilaDateTime } from "../../../core/web/app/shared/calendarDisplay";
+import { formatCashStatusWithWorkflow } from "../../../core/web/app/features/budget/selectors/cashWorkflowRules";
+import {
+  getWorkflowEntityCapabilities,
+  type WorkflowActiveEntityState,
+} from "../../../core/web/app/features/workflows/types";
+import {
+  ApprovalJourneyStrip,
+  ApprovalStageBadgeButton,
+  WorkflowActionBar,
+  broadcastWorkflowDomainRefresh,
+  useWorkflowStates,
+} from "../workflows";
+import {
+  cashRequestAmount,
+  cashRequestReference,
+  isPendingCashApprovalStatus,
+  isWorkflowTrackedCashStatus,
+} from "./mobileFinanceScope";
 import type { CashRequestBundle } from "./focusedSubtaskFunding";
 import { nativeWindow } from "../../../platform/webRuntime";
 export function CashRequestCard({
@@ -67,6 +89,8 @@ export function CashRequestCard({
   onOpenProject,
   readOnly = false,
   focusedReleaseId,
+  workflowState,
+  workflowLoading = false,
 }: {
   request: PettyCashRequest;
   bundle: CashRequestBundle;
@@ -75,6 +99,8 @@ export function CashRequestCard({
   onOpenProject?: () => void;
   readOnly?: boolean;
   focusedReleaseId?: string;
+  workflowState?: WorkflowActiveEntityState | null;
+  workflowLoading?: boolean;
 }) {
   const { profile, can, organization } = useAuth(),
     palette = useTheme(),
@@ -85,10 +111,26 @@ export function CashRequestCard({
   const [receipts, setReceipts] = useState(false),
     [breakdown, showBreakdown] = useState(false),
     [history, showHistory] = useState(false),
+    [hasLoadedJourney, setHasLoadedJourney] = useState(false),
     [operation, setOperation] = useState<
       "cancel" | "approve" | "reject" | "release"
     >(),
     [releaseId, setReleaseId] = useState("");
+  const handleJourneyLoaded = useCallback((journey: unknown) => {
+    setHasLoadedJourney(Boolean(journey));
+  }, []);
+  const isWorkflowTracked = isWorkflowTrackedCashStatus(request.status);
+  const loadedWorkflow = useWorkflowStates(
+    "petty_cash_request",
+    [request.id],
+    workflowState === undefined && isWorkflowTracked,
+  );
+  const wf =
+    workflowState !== undefined
+      ? workflowState
+      : (loadedWorkflow.states[request.id] ?? null);
+  const isWorkflowLoading =
+    workflowState !== undefined ? workflowLoading : loadedWorkflow.loading;
   const [draft, updateDraft, clearDraft] = useRetainedDraft(
     formDraftKey(
       profile?.id,
@@ -121,14 +163,46 @@ export function CashRequestCard({
         .map((l) => [l.id, l.version, l.status]),
     ]),
   );
-  const own = request.requesterId === profile?.id,
+  const isAdmin = isAdminRole(profile?.role),
+    own = request.requesterId === profile?.id,
     recipient = request.cashRecipientId === profile?.id,
     head =
       isAppointedOfficeHead(profile, organization ? [organization] : []) &&
       profile?.org_id === request.fundingOrgId,
-    accounting =
-      profile?.role === "accounting_staff" &&
-      can("navigation.accounting_releases");
+    accounting = hasAccountingExecutionAccess(
+      profile,
+      can,
+      "navigation.accounting_releases",
+    );
+  const isPendingApproval = isPendingCashApprovalStatus(request.status);
+  const hasActiveWorkflow = Boolean(
+    isPendingApproval && wf && wf.instanceStatus === "in_progress",
+  );
+  const canActOnWorkflow = Boolean(
+    hasActiveWorkflow &&
+      !readOnly &&
+      !isAdmin &&
+      !own &&
+      wf?.canAct &&
+      wf?.tokenId,
+  );
+  const waitingOnOtherWorkflowStage = Boolean(
+    hasActiveWorkflow && !canActOnWorkflow,
+  );
+  const wfCaps = getWorkflowEntityCapabilities("petty_cash_request");
+  const workflowEntityTitle = `${cashRequestReference(request.requestNumber)} · ${request.purpose}`;
+  const showWorkflowQuorum = Boolean(
+    hasActiveWorkflow &&
+      wf &&
+      wf.approvalPolicy === "all_in_scope" &&
+      wf.approvalsRequired > 1,
+  );
+  const workflowDueLabel =
+    hasActiveWorkflow && wf?.dueAt ? formatManilaDateTime(wf.dueAt, "") : "";
+  const heroStatusText =
+    hasActiveWorkflow && wf?.nodeLabel
+      ? formatCashStatusWithWorkflow(request.status, wf)
+      : statusLabel(request.status, "finance");
   const canReleaseCash = accounting && can("accounting.release_cash");
   const releases = bundle.releases
       .filter((r) => r.requestId === request.id)
@@ -162,9 +236,17 @@ export function CashRequestCard({
       request.status,
     );
   const leaderDecision =
+      !isWorkflowLoading &&
+      !hasActiveWorkflow &&
+      !isAdmin &&
+      !own &&
       profile?.id === request.taskLeaderId &&
       request.status === "pending_leader_review",
     headDecision =
+      !isWorkflowLoading &&
+      !hasActiveWorkflow &&
+      !isAdmin &&
+      !own &&
       head &&
       ["pending", "pending_department_approval"].includes(request.status);
   const decide = () =>
@@ -231,6 +313,9 @@ export function CashRequestCard({
       clearDraft();
       setOperation(undefined);
       nativeWindow.dispatchEvent({ type: "eflow:finance-updated" });
+      if (operation === "cancel" || operation === "approve" || operation === "reject") {
+        broadcastWorkflowDomainRefresh();
+      }
       await onSaved();
     }, "Financial action recorded.");
   const HeroStatusIcon = [
@@ -291,13 +376,11 @@ export function CashRequestCard({
             </Text>
           </View>
           <View
-            accessibilityLabel={`Status: ${statusLabel(request.status, "finance")}`}
+            accessibilityLabel={`Status: ${heroStatusText}`}
             style={s.heroStatusPill}
           >
             <HeroStatusIcon aria-hidden size={11.5} color="#ffffff" />
-            <Text style={s.heroStatusText}>
-              {statusLabel(request.status, "finance")}
-            </Text>
+            <Text style={s.heroStatusText}>{heroStatusText}</Text>
           </View>
         </View>
 
@@ -346,6 +429,189 @@ export function CashRequestCard({
           </View>
         )}
       </LinearGradient>
+
+      {Boolean(wf?.instanceId) && (
+        <ApprovalJourneyStrip
+          entityType="petty_cash_request"
+          entityId={request.id}
+          entityTitle={workflowEntityTitle}
+          compact
+          onJourneyLoaded={handleJourneyLoaded}
+        />
+      )}
+
+      {canActOnWorkflow && wf?.tokenId && (
+        <Card
+          title={wf.nodeLabel || "Cash request approval"}
+          icon={<GitBranch size={16} color={palette.primary} />}
+          action={
+            <ApprovalStageBadgeButton
+              entityType="petty_cash_request"
+              entityId={request.id}
+              entityTitle={workflowEntityTitle}
+              workflowState={wf}
+            />
+          }
+        >
+          {(wf.targetRoleLabel || showWorkflowQuorum || workflowDueLabel) && (
+            <View style={s.wfMetaRow}>
+              {!!wf.targetRoleLabel && (
+                <View
+                  style={[
+                    s.wfPill,
+                    {
+                      backgroundColor: insetBg,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                >
+                  <Text style={[s.wfPillText, { color: palette.text }]}>
+                    {wf.targetRoleLabel}
+                  </Text>
+                </View>
+              )}
+              {showWorkflowQuorum && (
+                <View
+                  style={[
+                    s.wfPill,
+                    {
+                      backgroundColor: palette.primarySoft,
+                      borderColor: withOpacity(palette.primary, 0.35),
+                    },
+                  ]}
+                >
+                  <Users size={11.5} color={palette.primary} />
+                  <Text style={[s.wfPillText, { color: palette.primary }]}>
+                    {wf.approvalsRecorded} of {wf.approvalsRequired} approved
+                  </Text>
+                </View>
+              )}
+              {!!workflowDueLabel && (
+                <View
+                  style={[
+                    s.wfPill,
+                    {
+                      backgroundColor: insetBg,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                >
+                  <Clock3 size={11.5} color={palette.mutedLabel} />
+                  <Text style={[s.wfPillText, { color: palette.mutedLabel }]}>
+                    Due {workflowDueLabel}
+                  </Text>
+                </View>
+              )}
+            </View>
+          )}
+          <WorkflowActionBar
+            tokenId={wf.tokenId}
+            instanceId={wf.instanceId}
+            mode="decide"
+            canReturn={wf.canReturn}
+            canReject={wf.canReject && wfCaps.allowRejection}
+            isRequester={own}
+            isAdmin={isAdmin}
+            readOnly={readOnly}
+            onCompleted={async () => {
+              nativeWindow.dispatchEvent({ type: "eflow:finance-updated" });
+              await onSaved();
+            }}
+          />
+        </Card>
+      )}
+
+      {waitingOnOtherWorkflowStage && wf && !hasLoadedJourney && (
+        <Card
+          title="Approval status"
+          icon={<Clock3 size={16} color={palette.warning} />}
+          action={
+            <ApprovalStageBadgeButton
+              entityType="petty_cash_request"
+              entityId={request.id}
+              entityTitle={workflowEntityTitle}
+              workflowState={wf}
+            />
+          }
+        >
+          {(wf.targetRoleLabel || showWorkflowQuorum || workflowDueLabel) && (
+            <View style={s.wfMetaRow}>
+              {!!wf.targetRoleLabel && (
+                <View
+                  style={[
+                    s.wfPill,
+                    {
+                      backgroundColor: insetBg,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                >
+                  <Text style={[s.wfPillText, { color: palette.text }]}>
+                    {wf.targetRoleLabel}
+                  </Text>
+                </View>
+              )}
+              {showWorkflowQuorum && (
+                <View
+                  style={[
+                    s.wfPill,
+                    {
+                      backgroundColor: palette.primarySoft,
+                      borderColor: withOpacity(palette.primary, 0.35),
+                    },
+                  ]}
+                >
+                  <Users size={11.5} color={palette.primary} />
+                  <Text style={[s.wfPillText, { color: palette.primary }]}>
+                    {wf.approvalsRecorded} of {wf.approvalsRequired} approved
+                  </Text>
+                </View>
+              )}
+              {!!workflowDueLabel && (
+                <View
+                  style={[
+                    s.wfPill,
+                    {
+                      backgroundColor: insetBg,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                >
+                  <Clock3 size={11.5} color={palette.mutedLabel} />
+                  <Text style={[s.wfPillText, { color: palette.mutedLabel }]}>
+                    Due {workflowDueLabel}
+                  </Text>
+                </View>
+              )}
+            </View>
+          )}
+          <Text style={[s.wfWaitingText, { color: palette.mutedLabel }]}>
+            {`Waiting on: ${wf.nodeLabel || "Approval"}${
+              wf.currentAssignees && wf.currentAssignees.length > 0
+                ? ` (${wf.currentAssignees.join(", ")})`
+                : wf.targetRoleLabel
+                  ? ` (${wf.targetRoleLabel})`
+                  : ""
+            }${
+              wf.nextNodeLabel
+                ? ` · Next: ${wf.nextNodeLabel}${
+                    wf.nextAssignees && wf.nextAssignees.length > 0
+                      ? ` (${wf.nextAssignees.join(", ")})`
+                      : wf.nextRoleLabel
+                        ? ` (${wf.nextRoleLabel})`
+                        : ""
+                  }`
+                : ""
+            }`}
+          </Text>
+        </Card>
+      )}
+
+      {waitingOnOtherWorkflowStage && wf && hasLoadedJourney && showWorkflowQuorum && (
+        <Notice tone="info">
+          {`${wf.approvalsRecorded} of ${wf.approvalsRequired} approvals recorded for ${wf.nodeLabel || "current stage"}.`}
+        </Notice>
+      )}
 
       {showTopActions && (
         <View style={s.actionRow}>
@@ -704,7 +970,7 @@ export function CashRequestCard({
       )}
       {!!readAction.error && <ErrorState error={readAction.error} />}
       {!!action.notice && (
-        <Text style={{ color: colors.success }}>{action.notice}</Text>
+        <Text style={{ color: palette.success }}>{action.notice}</Text>
       )}
       {!!receipts && (
         <LiquidationSheet
@@ -1046,5 +1312,31 @@ const s = StyleSheet.create({
   receiptChipText: {
     fontSize: 12,
     fontWeight: "600",
+  },
+  wfMetaRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+  },
+  wfPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  wfPillText: {
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  wfWaitingText: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    fontWeight: "500",
   },
 });

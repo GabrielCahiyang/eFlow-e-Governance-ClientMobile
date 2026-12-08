@@ -1,5 +1,6 @@
 // Type declarations extracted from the web presentation module.
-import type {WorkTreeController} from '../../../nested-work';
+import type {WorkTreeController} from "../../../nested-work";
+
 import type { UserProfile } from "../../../../types";
 import type { Subtask } from "../../../../services/subtaskService";
 import type { Task } from "../../taskTypes";
@@ -11,11 +12,4 @@ interface TaskTeamEditorDialogProps {
     onClose: () => void;
     readOnly?: boolean;
     controller?: WorkTreeController;
-}
-interface TeamCandidate {
-    id: string;
-    name: string;
-    role: string;
-    organization: string;
-    canBeAdded: boolean;
 }

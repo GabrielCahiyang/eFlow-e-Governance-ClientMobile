@@ -187,10 +187,10 @@ test("Today uses the due date and My Work keeps assignments in the selected work
     expect(within(todayFilterButton).getByText("Today")).toBeOnTheScreen();
     expect(
       view.getByRole("button", {
-        name: /Inspect today, Starts 5 Oct 2026, Due/,
+        name: /Inspect today, Starts 10\/05\/2026, Due/,
       }),
     ).toBeOnTheScreen();
-    expect(view.getByText(/^5 Oct(?: 2026)? to /)).toBeOnTheScreen();
+    expect(view.getByText(/^10\/05(?:\/2026)? to /)).toBeOnTheScreen();
     expect(view.queryByText("Inspect overdue")).toBeNull();
   } finally {
     mockRows = [];

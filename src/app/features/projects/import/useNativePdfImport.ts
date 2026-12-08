@@ -251,10 +251,14 @@ export function useNativePdfImport(
           const chosen = await prepareImportAssignment(
             projectId,
             task,
-            state.assignments.map((item) => ({
-              lead: item.lead,
-              hours: item.hours,
-            })),
+            state.assignments.map((item) => {
+              const contributors = (item.people || []).filter(
+                (personId) => personId !== item.lead,
+              );
+              return contributors.length
+                ? { lead: item.lead, contributors }
+                : { lead: item.lead };
+            }),
             `${current.current.id}:staff:${index}:${current.current.revision}`,
             queue,
           );
@@ -266,10 +270,7 @@ export function useNativePdfImport(
             {
               staffingIndex: index + 1,
               assignments: chosen
-                ? [
-                    ...state.assignments,
-                    { key: task.key, ...chosen, hours: task.estimatedHours },
-                  ]
+                ? [...state.assignments, { key: task.key, ...chosen }]
                 : state.assignments,
             },
           );

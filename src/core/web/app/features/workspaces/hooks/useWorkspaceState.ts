@@ -1,5 +1,10 @@
 import {nativeWindow as __nativeWindow} from '../../../../../../platform/webRuntime';
 import { ACCESS_CHANGED_EVENT } from '../../project-access';
+import { PROJECTS_BROADCAST_EVENT, type Project } from '../../projects';
+import { isDocumentVisible } from '../../../shared/queryCache';
+import { isQueryAccessDenied } from '../../../shared/queryAccess';
+import { isNetworkError, isServerUnavailableError, userFacingError } from '../../../shared/userFacingError';
+import { probeConnectivity } from '../../../shared/networkConnectivity';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { NAVIGATION_LOCATION_EVENT } from '../../../shared/navigationHistory';
 import { requestNavigation } from '../../../shared/navigationGuard';
@@ -7,7 +12,7 @@ import { listWorkspaces, selectWorkspace, WorkspaceApiUnavailable } from '../ser
 import { readWorkspacePreference, saveWorkspacePreference, WORKSPACE_QUERY, writeWorkspaceLocation, type WorkspaceDestination } from '../workspaceLocation';
 import type { Workspace, WorkspaceSnapshot } from '../types';
 /** Scope snapshots have no shared/global cache. A late response cannot populate another scope. */
-export function useWorkspaceState(userId: string, officeId: string, enabled: boolean) {
+export function useWorkspaceState(userId: string, officeId: string, enabled: boolean, officeOnly = false) {
     const read = () => new URLSearchParams(__nativeWindow.location.search).get(WORKSPACE_QUERY) || readWorkspacePreference(userId).current || officeId;
     const [requested, setRequested] = useState(read);
     const [state, setState] = useState<{
@@ -27,10 +32,14 @@ export function useWorkspaceState(userId: string, officeId: string, enabled: boo
             return;
         }
         try {
-            const workspaces = await listWorkspaces();
+            const rawWorkspaces = await listWorkspaces();
             if (token !== generation.current)
                 return;
-            const selected = requested || workspaces.find(w => w.office_id === officeId)?.id || workspaces[0]?.id;
+            const workspaces = officeOnly ? rawWorkspaces.filter(w => w.kind === 'office') : rawWorkspaces;
+            const defaultOfficeId = workspaces.find(w => w.office_id === officeId)?.id || workspaces[0]?.id;
+            const selected = officeOnly
+                ? (requested && workspaces.some(w => w.id === requested) ? requested : defaultOfficeId)
+                : (requested || defaultOfficeId);
             if (!selected) {
                 setState({ key: scopeKey, workspaces, loading: false });
                 return;
@@ -51,9 +60,23 @@ export function useWorkspaceState(userId: string, officeId: string, enabled: boo
         catch (error) {
             if (token !== generation.current)
                 return;
-            setState({ key: scopeKey, workspaces: [], loading: false, error: error instanceof Error ? error.message : 'Could not load workspaces.', unavailable: error instanceof WorkspaceApiUnavailable });
+            if (isNetworkError(error) || isServerUnavailableError(error)) {
+                void probeConnectivity();
+            }
+            const denied = isQueryAccessDenied(error);
+            setState(previous => {
+                const keepSnapshot = !denied && previous.key === scopeKey && Boolean(previous.snapshot);
+                return {
+                    key: scopeKey,
+                    workspaces: keepSnapshot ? previous.workspaces : [],
+                    snapshot: keepSnapshot ? previous.snapshot : undefined,
+                    loading: false,
+                    error: userFacingError(error, 'Could not load workspaces.'),
+                    unavailable: error instanceof WorkspaceApiUnavailable,
+                };
+            });
         }
-    }, [enabled, userId, requested, officeId, scopeKey]);
+    }, [enabled, userId, requested, officeId, officeOnly, scopeKey]);
     useEffect(() => {
         const sync = () => setRequested(read());
         sync();
@@ -63,12 +86,34 @@ export function useWorkspaceState(userId: string, officeId: string, enabled: boo
     }, [userId, officeId]);
     useEffect(() => {
         void refresh();
-        const interval = __nativeWindow.setInterval(() => void refresh(), 15000);
+        const interval = __nativeWindow.setInterval(() => { if (isDocumentVisible())
+            void refresh(); }, 15000);
         const focus = () => void refresh();
         __nativeWindow.addEventListener('focus', focus);
+        __nativeWindow.addEventListener('online', focus);
         __nativeWindow.addEventListener(ACCESS_CHANGED_EVENT, focus);
-        return () => { ++generation.current; __nativeWindow.clearInterval(interval); __nativeWindow.removeEventListener('focus', focus); __nativeWindow.removeEventListener(ACCESS_CHANGED_EVENT, focus); };
-    }, [refresh]);
+        const syncBroadcast = (event: Event) => {
+            const projects = (event as CustomEvent<Project[]>).detail;
+            if (!Array.isArray(projects))
+                return;
+            const byId = new Map(projects.map(p => [p.id, p]));
+            setState(previous => {
+                if (previous.key !== scopeKey || !previous.snapshot)
+                    return previous;
+                let changed = false;
+                const nextProjects = previous.snapshot.projects.map(item => {
+                    const latest = byId.get(item.id);
+                    if (!latest || (latest.status === item.status && latest.title === item.title))
+                        return item;
+                    changed = true;
+                    return { ...item, status: latest.status, title: latest.title };
+                });
+                return changed ? { ...previous, snapshot: { ...previous.snapshot, projects: nextProjects } } : previous;
+            });
+        };
+        __nativeWindow.addEventListener(PROJECTS_BROADCAST_EVENT, syncBroadcast);
+        return () => { ++generation.current; __nativeWindow.clearInterval(interval); __nativeWindow.removeEventListener('focus', focus); __nativeWindow.removeEventListener('online', focus); __nativeWindow.removeEventListener(ACCESS_CHANGED_EVENT, focus); __nativeWindow.removeEventListener(PROJECTS_BROADCAST_EVENT, syncBroadcast); };
+    }, [refresh, scopeKey]);
     const select = useCallback(async (id: string, destination?: WorkspaceDestination) => { let moved = false; const accepted = await requestNavigation(() => { if (destination?.isCurrent?.() === false)
         return; moved = true; writeWorkspaceLocation(id, true, 'push', destination); }); return accepted && moved; }, []);
     const includeCreatedOfficeProject = useCallback((project: {

@@ -1,5 +1,6 @@
 // Type declarations extracted from the web presentation module.
 
+
 import type { RemovalImpact } from '../types';
 type RemovalProps = {
     project: string;

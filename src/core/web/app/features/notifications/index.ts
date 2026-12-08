@@ -5,6 +5,7 @@ export {
 } from "./presentation";
 
 export {
+  getReviewQueueAccessDeniedMessage,
   resolveNotificationDestination,
   resolveNotificationSubitem,
   type NotificationDestination,
@@ -12,6 +13,11 @@ export {
   type NotificationNavigationIntent,
 } from "./navigation";
 
-export { queueNotificationNavigationIntent } from "./navigationIntent";
+export {
+  completeNotificationNavigationIntent,
+  queueNotificationNavigationIntent,
+} from "./navigationIntent";
 
 export {fetchNotificationSubitem} from './services/notificationSubitemRead';
+
+export { NOTIFICATION_CATEGORIES, DEFAULT_NOTIFICATION_FILTERS, type NotificationInboxFilters } from './inboxFilters';

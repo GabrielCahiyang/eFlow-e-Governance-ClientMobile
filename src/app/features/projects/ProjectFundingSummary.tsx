@@ -22,10 +22,15 @@ import { useAuth } from "../authentication";
 import { supabase } from "../../../platform/supabase";
 import { useCallback, useEffect } from "react";
 import { netProjectUpdates } from "./subscriptions";
-import { fetchProjectCompletionReadiness } from "../../../core/web/app/features/projects/services/projectLifecycleService";
+import {
+  fetchProjectCompletionReadiness,
+  fetchProjectFinancialCloseoutSummary,
+} from "../../../core/web/app/features/projects/services/projectLifecycleService";
 import type { ProjectCompletionBlocker } from "../../../core/web/app/features/projects/services/projectLifecycleService";
+import type { ProjectFinancialCloseoutSummary } from "../../../core/web/app/features/project-setup/types";
 import { useOfficeFinanceUpdates } from "../budget";
 import type { Navigate } from "../../shared/routes";
+import { ProjectFinancialCloseoutSummaryCard } from "./ProjectFinancialCloseoutSummaryCard";
 
 type ProjectFundingTotals = {
   project: { id: string; org_id: string };
@@ -34,6 +39,8 @@ type ProjectFundingTotals = {
   unallocated: number;
   released: number;
   spent: number;
+  returned?: number;
+  closeoutSummary?: ProjectFinancialCloseoutSummary;
 };
 type FundingBlocker = Omit<ProjectCompletionBlocker, "kind"> & {
   kind: ProjectCompletionBlocker["kind"] | "funding";
@@ -51,11 +58,13 @@ type FundingBlocker = Omit<ProjectCompletionBlocker, "kind"> & {
 
 export function ProjectFundingSummary({
   projectId,
+  projectStatus,
   showCloseout,
   workspaceId,
   navigate,
 }: {
   projectId: string;
+  projectStatus?: string;
   showCloseout?: boolean;
   workspaceId?: string;
   navigate: Navigate;
@@ -88,9 +97,26 @@ export function ProjectFundingSummary({
     },
     !!profile && !!showCloseout,
   );
+  const financialCloseout = useFacts(
+    `project-financial-closeout:${profile?.id}:${projectId}`,
+    async () => {
+      if (typeof fetchProjectFinancialCloseoutSummary !== "function") {
+        return null;
+      }
+      return fetchProjectFinancialCloseoutSummary(projectId);
+    },
+    !!profile &&
+      !facts.data?.closeoutSummary &&
+      !closeout.data?.financialCloseoutSummary &&
+      typeof fetchProjectFinancialCloseoutSummary === "function",
+  );
   const refresh = useCallback(async () => {
-    await Promise.all([facts.refresh(), closeout.refresh()]);
-  }, [facts.refresh, closeout.refresh]);
+    await Promise.all([
+      facts.refresh(),
+      closeout.refresh(),
+      financialCloseout.refresh(),
+    ]);
+  }, [facts.refresh, closeout.refresh, financialCloseout.refresh]);
   useEffect(() => {
     if (!profile?.id) return;
     return netProjectUpdates(projectId, () => void refresh());
@@ -125,6 +151,18 @@ export function ProjectFundingSummary({
       ? Math.min(100, Math.round((facts.data.allocated / facts.data.total) * 100))
       : 0;
   const insetSurface = isDark ? "#0f1733" : palette.background;
+
+  const closeoutSummary =
+    closeout.data?.financialCloseoutSummary ??
+    facts.data?.closeoutSummary ??
+    (financialCloseout.error ? undefined : financialCloseout.data) ??
+    undefined;
+  const closeoutCardMode: "archive" | "completion" | "overview" =
+    projectStatus === "archived"
+      ? "archive"
+      : projectStatus === "completed"
+        ? "completion"
+        : "overview";
 
   return (
     <Card
@@ -166,10 +204,22 @@ export function ProjectFundingSummary({
               value={peso(facts.data.released)}
             />
             <LabelValue label="Actual spent" value={peso(facts.data.spent)} />
+            {typeof facts.data.returned === "number" && (
+              <LabelValue
+                label="Returned to Office Budget"
+                value={peso(facts.data.returned)}
+              />
+            )}
           </DetailGroup>
         </>
       ) : (
         <Empty kind="finance" title="Project funding summary unavailable" />
+      )}
+      {closeoutSummary && (
+        <ProjectFinancialCloseoutSummaryCard
+          summary={closeoutSummary}
+          mode={closeoutCardMode}
+        />
       )}
       {showCloseout && !!closeout.error && (
         <ErrorState

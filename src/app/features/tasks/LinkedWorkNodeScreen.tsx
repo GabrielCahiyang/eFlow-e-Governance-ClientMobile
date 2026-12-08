@@ -22,6 +22,7 @@ import { rowToSubtask } from "../../../core/web/app/features/subtasks";
 import { WorkTreePanel } from "./WorkTreePanel";
 import { OfficeSubitemActivity } from "./OfficeSubitemActivity";
 import { WorkProposalReview } from "./WorkProposalSheet";
+import { ApprovalJourneyStrip } from "../workflows";
 import { WorkEditorSheet } from "./WorkEditorSheet";
 import { TaskFundingCard } from "../budget/TaskFundingCard";
 import type { AppRoute, Navigate } from "../../shared/routes";
@@ -337,12 +338,21 @@ export function LinkedWorkNodeScreen({
                   Review subtask
                 </Button>
               )}
+            {branch.tree.root.kind === "office" && (
+              <ApprovalJourneyStrip
+                entityType="subtask_submission"
+                entityId={branch.node.id}
+                entityTitle={branch.node.title}
+                compact
+              />
+            )}
             {actor ? (
               <WorkProposalReview
                 key={"proposals:" + branch.node.id}
                 actor={actor}
                 root={branch.tree.root.id}
                 node={branch.node.id}
+                entityTitle={branch.node.title}
                 proposalId={route.recordId}
                 people={branch.tree.people}
                 readOnly={effectiveReadOnly || executionBlocked}

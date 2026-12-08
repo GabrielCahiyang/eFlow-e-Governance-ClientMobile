@@ -1,4 +1,4 @@
-export { seedTasksIfEmpty, subscribeToTasks } from "./taskRealtimeService";
+export { getCachedTasks, seedTasksIfEmpty, subscribeToTasks } from "./taskRealtimeService";
 export { createTask, assignTask, updateTask } from "./taskMutationService";
 export {
   updateTaskStatus,
@@ -12,6 +12,7 @@ export {
 export { logTaskActivity, subscribeToTaskActivities } from "./taskActivityService";
 export { archiveTask, unarchiveTask } from "./taskArchiveService";
 export { updateTaskTeamMembers } from "./taskTeamService";
+export { fetchTaskDetailEditState, saveStartedTaskDetails, type TaskDetailEditState } from "./taskDetailEditService";
 export { TASK_STATUS_LABELS } from "../taskConstants";
 export type {
   CreateTaskPayload,

@@ -43,10 +43,10 @@ test("overdue parents permit their existing date without permitting a later subt
     );
   expect(validate("2026-11-07")).toBe("");
   expect(validate("2026-11-08")).toBe(
-    "Subtask due date cannot be after 2026-11-07.",
+    "Subtask due date cannot be after 11/07/2026.",
   );
   expect(validate("2026-11-06")).toBe(
-    "Subtask due date cannot be before 2026-11-07.",
+    "Subtask due date cannot be before 11/07/2026.",
   );
 });
 
@@ -65,9 +65,9 @@ test("shares Web project and ancestor date validation and sends both selected da
   );
   const fields = { ...baseline.fields, start: "2026-11-03", due: "2026-11-03" };
   expect(workEditorDateError(tree, baseline, { ...fields, start: "2026-11-01" }))
-    .toBe("Subtask start date cannot be before 2026-11-02.");
+    .toBe("Subtask start date cannot be before 11/02/2026.");
   expect(workEditorDateError(tree, baseline, { ...fields, due: "2026-11-05" }))
-    .toBe("Subtask due date cannot be after 2026-11-04.");
+    .toBe("Subtask due date cannot be after 11/04/2026.");
   expect(workEditorDateError(tree, baseline, fields)).toBe("");
   expect(freezeWorkEditorRequest(baseline, fields, "request").payload)
     .toMatchObject({ start: "2026-11-03", due: "2026-11-03" });

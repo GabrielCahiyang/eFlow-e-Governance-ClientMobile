@@ -18,7 +18,25 @@ import {
 } from "../../../shared/sharedWorkRequest";
 import { clearAllFormDrafts } from "../../../shared/formDraftMemory";
 import { PublicMessageError } from "../../../shared/userMessages";
+import { fetchEntityApprovalJourney } from "../../../../core/web/app/features/workflows/services/workflowService";
+import type { WorkflowApprovalJourney } from "../../../../core/web/app/features/workflows/types";
 let mockPending: SharedWorkRequest | undefined;
+jest.mock(
+  "../../../../core/web/app/features/workflows/services/workflowService",
+  () => ({
+    WORKFLOWS_CHANGED_EVENT: "eflow:workflows-changed",
+    fetchEntityApprovalJourney: jest.fn(async () => null),
+  }),
+);
+jest.mock("../../../../platform/supabase", () => ({
+  supabase: {
+    channel: () => {
+      const ch = { on: () => ch, subscribe: () => ch };
+      return ch;
+    },
+    removeChannel: async () => "ok",
+  },
+}));
 jest.mock("../../authentication", () => ({
   useAuth: () => ({ profile: { id: "accounting" } }),
 }));
@@ -69,20 +87,26 @@ beforeEach(() => {
   clearAllFormDrafts();
   mockPending = undefined;
   jest.mocked(fetchCashReturnClearance).mockResolvedValue({ ...initial });
+  jest.mocked(fetchEntityApprovalJourney).mockResolvedValue(null);
   jest.mocked(saveSharedWork).mockResolvedValue({ ...initial, received: true });
 });
-test("Accounting acknowledgment is distinct from Head approval and settlement", async () => {
+test("Accounting 1-step verification records receipt without offering an obsolete Head approval step", async () => {
   await view();
   const acknowledge = await screen.findByRole("button", {
     name: "Acknowledge cash received",
   });
+  expect(acknowledge).toBeDisabled();
   expect(
     screen.queryByRole("button", { name: "Approve cash return" }),
   ).toBeNull();
+  expect(screen.queryByText(/awaiting Office Head approval/i)).toBeNull();
+  expect(screen.getByText("0 / 2,000")).toBeOnTheScreen();
   await fireEvent.changeText(
     screen.getByLabelText("Receiving reference"),
     "OR-42",
   );
+  expect(screen.getByText("5 / 2,000")).toBeOnTheScreen();
+  expect(acknowledge).toBeEnabled();
   await fireEvent.press(acknowledge);
   await waitFor(() => expect(saveSharedWork).toHaveBeenCalledTimes(1));
   expect(jest.mocked(saveSharedWork).mock.calls[0][3]).toMatchObject({
@@ -92,20 +116,29 @@ test("Accounting acknowledgment is distinct from Head approval and settlement", 
     "record_cash_return",
   );
 });
-test("Head approval is offered only after receipt is confirmed", async () => {
+test("once Accounting verifies receipt, the return is cleared in 1 step with no Office Head approval button", async () => {
   jest
     .mocked(fetchCashReturnClearance)
     .mockResolvedValue({
       ...initial,
       received: true,
+      approved: false,
       receivedBy: "receiver",
+      reference: "OR-42",
       canAcknowledge: false,
       canApprove: true,
     });
   await view();
   expect(
-    await screen.findByRole("button", { name: "Approve cash return" }),
-  ).toBeEnabled();
+    await screen.findByText(
+      "Returned cash (₱1,500.00) verified by Accounting.",
+    ),
+  ).toBeOnTheScreen();
+  expect(screen.getByText("OR-42")).toBeOnTheScreen();
+  expect(screen.queryByText(/awaiting Office Head approval/i)).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Approve cash return" }),
+  ).toBeNull();
   expect(
     screen.queryByRole("button", { name: "Acknowledge cash received" }),
   ).toBeNull();
@@ -197,4 +230,113 @@ test("missing return capabilities never enable a decision", async () => {
   expect(
     screen.queryByRole("button", { name: "Approve cash return" }),
   ).toBeNull();
+});
+
+test("WorkFinancialClearancePanel renders ApprovalJourneyStrip and hides Accounting settlement when unfunded", async () => {
+  const sampleJourney: WorkflowApprovalJourney = {
+    instanceId: "inst-1",
+    workflowKey: "task_review_flow",
+    workflowName: "Task Output Review",
+    versionNumber: 1,
+    entityType: "task_submission",
+    entityId: "task",
+    entityTitle: "Unfunded Inspection",
+    status: "in_progress",
+    requesterId: "worker-1",
+    requesterName: "Ana",
+    startedAt: "2026-11-18T01:00:00Z",
+    completedAt: null,
+    startLabel: "Submitted",
+    terminalLabel: "Approved",
+    currentStepIndex: 1,
+    totalSteps: 2,
+    completedSteps: 0,
+    stages: [
+      {
+        stepNumber: 1,
+        nodeId: "n1",
+        label: "Project Lead Review",
+        targetRoleKey: "project_lead",
+        targetRoleLabel: "Project Lead",
+        approvalPolicy: "any_one",
+        slaHours: 24,
+        status: "active",
+        tokenId: "tok-1",
+        enteredAt: "2026-11-18T01:00:00Z",
+        dueAt: null,
+        approvalsRecorded: 0,
+        approvalsRequired: 1,
+        canAct: true,
+        canReturn: true,
+        canReject: false,
+        assignees: [
+          {
+            userId: "lead-1",
+            fullName: "Marco Reyes",
+            roleKey: "project_lead",
+            roleLabel: "Project Lead",
+            hasApproved: false,
+          },
+        ],
+        sodEscalation: null,
+        decision: null,
+      },
+    ],
+    logs: [],
+  };
+
+  jest.mocked(fetchEntityApprovalJourney).mockResolvedValue(sampleJourney);
+  jest.mocked(fetchWorkFinancialClearance).mockResolvedValue({
+    version: 1,
+    rootId: "task",
+    nodeId: null,
+    workAccepted: false,
+    completionSubmitted: true,
+    cashOutstanding: false,
+    hasFinancialActivity: false,
+    financeState: "not_applicable",
+    completed: false,
+    canFinalize: false,
+  });
+
+  const unfundedView = await render(
+    <WorkFinancialClearancePanel
+      root="task"
+      entityTitle="Unfunded Inspection"
+      readOnly={false}
+      onSaved={async () => {}}
+    />,
+  );
+  expect(await screen.findByText("APPROVAL PROGRESS")).toBeOnTheScreen();
+  expect(screen.queryByText("Accounting settlement")).toBeNull();
+  expect(screen.queryByText("APPROVAL & FINANCIAL CLEARANCE")).toBeNull();
+  await unfundedView.unmount();
+
+  jest.mocked(fetchWorkFinancialClearance).mockResolvedValue({
+    version: 1,
+    rootId: "task",
+    nodeId: null,
+    workAccepted: true,
+    completionSubmitted: true,
+    cashOutstanding: true,
+    hasFinancialActivity: true,
+    financeState: "pending_accounting",
+    financeMessage: "Receipts awaiting Accounting review.",
+    completed: false,
+    canFinalize: false,
+  });
+
+  await render(
+    <WorkFinancialClearancePanel
+      root="task"
+      entityTitle="Funded Inspection"
+      readOnly={false}
+      onSaved={async () => {}}
+    />,
+  );
+  expect(
+    await screen.findByText("APPROVAL & FINANCIAL CLEARANCE"),
+  ).toBeOnTheScreen();
+  expect(screen.getByText("Accounting settlement")).toBeOnTheScreen();
+  expect(screen.getByText("Pending Accounting")).toBeOnTheScreen();
 });

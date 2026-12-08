@@ -84,6 +84,24 @@ import { PublicMessageError } from "../../shared/userMessages";
 import { useFacts } from "../../shared/useFacts";
 import { workPriorityOptions } from "./workPriorityOptions";
 import { subtaskPeopleOptions } from "./subtaskPeopleOptions";
+import {
+  WorkloadOverloadCard,
+  useNativeOfficeWorkload,
+  workloadOptionDescription,
+} from "./WorkloadOverloadCard";
+import {
+  EMPTY_OVERLOAD_OVERRIDE,
+  type OverloadOverrideState,
+  type ProposedAssignmentRole,
+} from "../../../core/web/app/features/workload/types";
+import {
+  overloadOverrideValidationError,
+  projectMemberWorkload,
+} from "../../../core/web/app/features/workload/selectors/workloadProjection";
+import {
+  invalidateWorkloadCache,
+  recordWorkloadOverloadOverride,
+} from "../../../core/web/app/features/workload/services/workloadService";
 import { hiddenSubtasksMessage, subtasksVisibleForActor } from "./subtaskVisibility";
 import { detailEditError, readDetailEditState } from "./workDetailEditing";
 import {
@@ -467,6 +485,55 @@ function WorkEditorForm({
     ? taskStaffingCapability(data, context)
     : undefined;
   const taskStaffingDenied = !!taskStaffingAccess && !taskStaffingAccess.allowed;
+  const workloadEnabled = Boolean(
+    isStaff && !taskStaffingDenied && data.root.kind === "office" && !readOnly,
+  );
+  const workload = useNativeOfficeWorkload(data.root.office, workloadEnabled);
+  const leadRole: ProposedAssignmentRole = edit.root ? "task_lead" : "subtask_lead";
+  const contributorRole: ProposedAssignmentRole = edit.root
+    ? "task_contributor"
+    : "subtask_contributor";
+  const leadSummary =
+    workloadEnabled && fields.lead
+      ? workload.byUserId.get(fields.lead)
+      : undefined;
+  const leadAlreadyAssigned = Boolean(fields.lead && fields.lead === staffing.leadId);
+  const leadProjection = workloadEnabled
+    ? projectMemberWorkload(leadSummary, leadRole, workload.thresholds, {
+        alreadyAssignedInRole: leadAlreadyAssigned,
+      })
+    : null;
+  const newlyAddedOverloadedContributors = workloadEnabled
+    ? displayedWorkContributorIds(fields.lead || null, fields.people)
+        .filter((id) => !staffing.workerIds.includes(id))
+        .map((id) => ({
+          id,
+          summary: workload.byUserId.get(id),
+          projection: projectMemberWorkload(
+            workload.byUserId.get(id),
+            contributorRole,
+            workload.thresholds,
+            { alreadyAssignedInRole: false },
+          ),
+        }))
+        .filter((item) => item.projection?.projectedTier === "overloaded")
+    : [];
+  const primaryOverloadedContributor = newlyAddedOverloadedContributors[0];
+  const primaryOverloadedContributorId = primaryOverloadedContributor?.id || "";
+  const [leadOverride, setLeadOverride] = useState<OverloadOverrideState>(
+    EMPTY_OVERLOAD_OVERRIDE,
+  );
+  const [contributorOverride, setContributorOverride] =
+    useState<OverloadOverrideState>(EMPTY_OVERLOAD_OVERRIDE);
+  const [attemptedOverloadSubmit, setAttemptedOverloadSubmit] = useState(false);
+  useEffect(() => {
+    setLeadOverride(EMPTY_OVERLOAD_OVERRIDE);
+    setAttemptedOverloadSubmit(false);
+  }, [fields.lead]);
+  useEffect(() => {
+    setContributorOverride(EMPTY_OVERLOAD_OVERRIDE);
+    setAttemptedOverloadSubmit(false);
+  }, [primaryOverloadedContributorId]);
   const update = <K extends keyof NativeEditorFields>(
     key: K,
     value: NativeEditorFields[K],
@@ -483,6 +550,23 @@ function WorkEditorForm({
     action.run(async () => {
       if (committed) return;
       if (!profile) throw new PublicMessageError("Sign in again.");
+      if (workloadEnabled) {
+        const leadOverloadErr = overloadOverrideValidationError(
+          leadProjection,
+          leadOverride,
+        );
+        const contribOverloadErr = primaryOverloadedContributor
+          ? overloadOverrideValidationError(
+              primaryOverloadedContributor.projection,
+              contributorOverride,
+            )
+          : "";
+        const overloadErr = leadOverloadErr || contribOverloadErr;
+        if (overloadErr) {
+          setAttemptedOverloadSubmit(true);
+          return;
+        }
+      }
         if (edit.command === "review") {
           if (!fields.note.trim())
             throw new PublicMessageError("Enter the reason for your decision.");
@@ -748,6 +832,52 @@ function WorkEditorForm({
         throw error;
       }
       clearFormDraft(draftKey);
+      if (workloadEnabled) {
+        if (leadProjection?.requiresOverride && fields.lead) {
+          await recordWorkloadOverloadOverride({
+            targetUserId: fields.lead,
+            contextType: edit.root ? "task" : "subtask",
+            entityId: edit.root ? data.root.id : (node?.id ?? null),
+            proposedRole: leadRole,
+            reason: leadOverride.reason,
+            snapshot: {
+              currentPoints: leadProjection.currentPoints,
+              projectedPoints: leadProjection.projectedPoints,
+              addedPoints: leadProjection.addedPoints,
+              projectedTier: leadProjection.projectedTier,
+              reasons: leadProjection.reasons,
+            },
+          }).catch(() => {
+            toast(
+              "Team saved, but the workload override note could not be recorded.",
+              "warning",
+            );
+          });
+        }
+        if (primaryOverloadedContributor?.projection?.requiresOverride) {
+          const cp = primaryOverloadedContributor.projection;
+          await recordWorkloadOverloadOverride({
+            targetUserId: primaryOverloadedContributor.id,
+            contextType: edit.root ? "task" : "subtask",
+            entityId: edit.root ? data.root.id : (node?.id ?? null),
+            proposedRole: contributorRole,
+            reason: contributorOverride.reason,
+            snapshot: {
+              currentPoints: cp.currentPoints,
+              projectedPoints: cp.projectedPoints,
+              addedPoints: cp.addedPoints,
+              projectedTier: cp.projectedTier,
+              reasons: cp.reasons,
+            },
+          }).catch(() => {
+            toast(
+              "Team saved, but the workload override note could not be recorded.",
+              "warning",
+            );
+          });
+        }
+        invalidateWorkloadCache();
+      }
       if (edit.command === "create") {
         const followUp = await applyCreatedDependencies(
           receipt,
@@ -998,14 +1128,43 @@ function WorkEditorForm({
             onChange={(v) => update("lead", v)}
             disabled={action.busy || !staffCapabilities?.appointment.allowed}
             options={!edit.root
-              ? subtaskPeopleOptions(data, node, [fields.lead, ...fields.people])
+              ? subtaskPeopleOptions(
+                  data,
+                  node,
+                  [fields.lead, ...fields.people],
+                  undefined,
+                  workload.byUserId,
+                )
               : data.people.map((p) => ({
                   value: p.id,
                   label: p.name,
+                  description: workloadOptionDescription(
+                    workload.byUserId.get(p.id),
+                  ),
                   // Fail closed: unknown eligibility is not selectable (matches staffingDraftError).
                   disabled: p.eligible !== true && p.id !== fields.lead,
                 }))}
           />
+          {workloadEnabled && (
+            <WorkloadOverloadCard
+              userId={fields.lead || null}
+              orgId={data.root.office}
+              summary={leadSummary}
+              thresholds={workload.thresholds}
+              proposedRole={leadRole}
+              alreadyAssignedInRole={leadAlreadyAssigned}
+              excludedAlternativeIds={fields.people}
+              override={leadOverride}
+              onOverrideChange={setLeadOverride}
+              onSwitchMember={
+                staffCapabilities?.appointment.allowed
+                  ? (nextId) => update("lead", nextId)
+                  : undefined
+              }
+              showValidation={attemptedOverloadSubmit}
+              disabled={action.busy}
+            />
+          )}
           <Choice
             label="Contributors"
             confirmSelection
@@ -1015,13 +1174,37 @@ function WorkEditorForm({
             onChange={(v) => update("people", compatibilityWorkWorkerIds(fields.lead || null, v))}
             disabled={action.busy || !staffCapabilities?.contributors.allowed}
             options={!edit.root
-              ? subtaskPeopleOptions(data, node, fields.people, fields.lead)
+              ? subtaskPeopleOptions(
+                  data,
+                  node,
+                  fields.people,
+                  fields.lead,
+                  workload.byUserId,
+                )
               : data.people.filter((p) => p.id !== fields.lead).map((p) => ({
                   value: p.id,
                   label: p.name,
+                  description: workloadOptionDescription(
+                    workload.byUserId.get(p.id),
+                  ),
                   disabled: p.eligible !== true && !fields.people.includes(p.id),
                 }))}
           />
+          {workloadEnabled && primaryOverloadedContributor && (
+            <WorkloadOverloadCard
+              userId={primaryOverloadedContributor.id}
+              orgId={data.root.office}
+              summary={primaryOverloadedContributor.summary}
+              thresholds={workload.thresholds}
+              proposedRole={contributorRole}
+              alreadyAssignedInRole={false}
+              excludedAlternativeIds={[fields.lead, ...fields.people].filter(Boolean)}
+              override={contributorOverride}
+              onOverrideChange={setContributorOverride}
+              showValidation={attemptedOverloadSubmit}
+              disabled={action.busy}
+            />
+          )}
         </>
       )}
       {!!(edit.command === "move") && (

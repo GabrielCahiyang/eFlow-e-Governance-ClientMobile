@@ -8,6 +8,12 @@ import { recordAudit } from './auditService';
 import { createNotification } from './notificationService';
 import {announcementExpiryError,announcementExpiryTimestamp} from '../shared/expiryDates';
 import {getPhilippineCalendarDate,isCalendarDate} from '../shared/calendarDates';
+import {
+  buildQueryScopeKey,
+  invalidateQueryDomain,
+  loadWithQueryCache,
+  readCachedQuery,
+} from '../shared/queryCache';
 
 export type Audience = 'all' | 'org' | 'users';
 export type AnnouncementStatus = 'draft' | 'published' | 'withdrawn';
@@ -73,12 +79,24 @@ export async function fetchAllAnnouncements(): Promise<Announcement[]> {
 }
 
 export function subscribeToAnnouncements(callback: (a: Announcement[]) => void): () => void {
-  const load = () => fetchAllAnnouncements().then(callback);
-  load();
+  const scope = 'admin:all';
+  const cached = readCachedQuery<Announcement[]>('announcements', scope);
+  if (cached.hit && cached.data) callback(cached.data);
+  const load = (forceRefresh = false) => {
+    if (forceRefresh) invalidateQueryDomain('announcements', scope);
+    void loadWithQueryCache({
+      domain: 'announcements',
+      scope,
+      ttlMs: 30_000,
+      forceRefresh,
+      fetcher: fetchAllAnnouncements,
+    }).then(callback);
+  };
+  load(false);
   const channelId = `announcements-${Math.random().toString(36).slice(2)}`;
   const channel = supabase
     .channel(channelId)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, () => load())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, () => load(true))
     .subscribe();
   return () => { supabase.removeChannel(channel); };
 }
@@ -206,23 +224,26 @@ export async function deleteAnnouncement(id: string): Promise<void> {
 // ─── Recipient-side (Announcement Center) ────────────────────────
 export async function fetchMyAnnouncements(userId: string): Promise<AnnouncementForUser[]> {
   // 1. Fetch user's recipient records + joined announcements
-  const { data: recipientData } = await supabase
+  const { data: recipientData, error: recipientError } = await supabase
     .from('announcement_recipients')
     .select('read_at, announcement_id, announcement:announcements(*)')
     .eq('user_id', userId);
+  if (recipientError) throw new Error(recipientError.message);
 
   // 2. Fetch all published announcements directly so no published broadcast is missed
-  const { data: publishedAnnouncements } = await supabase
+  const { data: publishedAnnouncements, error: publishedError } = await supabase
     .from('announcements')
     .select('*')
     .eq('status', 'published');
+  if (publishedError) throw new Error(publishedError.message);
 
   // 3. Fetch recipient profile for org matching
-  const { data: profile } = await supabase
+  const { data: profile, error: profileError } = await supabase
     .from('profiles')
     .select('org_id')
     .eq('id', userId)
     .maybeSingle();
+  if (profileError) throw new Error(profileError.message);
   const userOrgId = profile?.org_id;
 
   const recipientMap = new Map<string, number | undefined>();
@@ -304,22 +325,46 @@ export async function fetchMyAnnouncements(userId: string): Promise<Announcement
   return list.sort((x, y) => (y.publishedAt || 0) - (x.publishedAt || 0));
 }
 
-export function subscribeToMyAnnouncements(userId: string, callback: (a: AnnouncementForUser[]) => void): () => void {
-  const load = () => fetchMyAnnouncements(userId).then(callback);
-  load();
+export function subscribeToMyAnnouncements(
+  userId: string,
+  callback: (a: AnnouncementForUser[]) => void,
+  onError?: (error: unknown) => void,
+): () => void {
+  const scope = buildQueryScopeKey({ userId });
+  const cached = readCachedQuery<AnnouncementForUser[]>('announcements', scope);
+  if (cached.hit && cached.data) callback(cached.data);
+  const load = (forceRefresh = false) => {
+    if (forceRefresh) {
+      invalidateQueryDomain('announcements', scope);
+      invalidateQueryDomain('personal-feed');
+    }
+    void loadWithQueryCache({
+      domain: 'announcements',
+      scope,
+      ttlMs: 30_000,
+      forceRefresh,
+      fetcher: () => fetchMyAnnouncements(userId),
+    }).then(callback, (error) => {
+      onError?.(error);
+    });
+  };
+  load(false);
   const channelId = `my-announcements-${userId}-${Math.random().toString(36).slice(2)}`;
   const channel = supabase
     .channel(channelId)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'announcement_recipients', filter: `user_id=eq.${userId}` }, () => load())
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, () => load())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'announcement_recipients', filter: `user_id=eq.${userId}` }, () => load(true))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, () => load(true))
     .subscribe();
   return () => { supabase.removeChannel(channel); };
 }
 
 export async function markAnnouncementRead(userId: string, announcementId: string): Promise<void> {
-  await supabase
+  const { error } = await supabase
     .from('announcement_recipients')
     .update({ read_at: new Date().toISOString() })
     .eq('user_id', userId)
     .eq('announcement_id', announcementId);
+  if (error) throw new Error(error.message);
+  invalidateQueryDomain('announcements');
+  invalidateQueryDomain('personal-feed');
 }

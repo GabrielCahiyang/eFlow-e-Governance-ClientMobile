@@ -1,6 +1,7 @@
 import { useState } from "react";
 import Check from "lucide-react-native/icons/check";
 import Coins from "lucide-react-native/icons/coins";
+import Banknote from "lucide-react-native/icons/banknote";
 import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import Wallet from "lucide-react-native/icons/wallet";
 import X from "lucide-react-native/icons/x";
@@ -35,8 +36,14 @@ import { PublicMessageError } from "../../shared/userMessages";
 import { draftStore } from "../../../platform/draftStore";
 import { nativeWindow } from "../../../platform/webRuntime";
 import { fetchTaskFundingContext } from "../../../core/web/app/features/budget/services/budgetService";
+import {
+  formatPeso,
+  gtCentavos,
+  sumCentavos,
+} from "../../../core/web/app/shared/currency";
 import type {
   SubtaskBudgetRow,
+  TaskCashPools,
   TaskFundingContext,
 } from "../../../core/web/app/features/budget/types";
 import {
@@ -51,12 +58,16 @@ export function SubtaskBudgetDistribution({
   actor,
   readOnly,
   taskFinished,
+  cashPools,
+  onAssignCash,
   onSaved,
 }: {
   context: TaskFundingContext;
   actor: string;
   readOnly: boolean;
   taskFinished: boolean;
+  cashPools?: TaskCashPools;
+  onAssignCash?: (subtaskId: string) => void;
   onSaved: () => Promise<void>;
 }) {
   const [selected, setSelected] = useState<string>();
@@ -178,6 +189,18 @@ export function SubtaskBudgetDistribution({
             const sourceName = context.parentSources?.find(
               (source) => source.id === item.sourceId,
             )?.name;
+            const subtaskAssignments = (
+              cashPools?.assignments ?? context.cashPools?.assignments ?? []
+            ).filter(
+              (assignment) =>
+                assignment.status === "active" && assignment.subtaskId === item.id,
+            );
+            const assignedCashTotal = sumCentavos(
+              subtaskAssignments.map((assignment) => assignment.amount),
+            );
+            const assignedCashSpent = sumCentavos(
+              subtaskAssignments.map((assignment) => assignment.recordedSpent),
+            );
             return (
               <View
                 key={item.id}
@@ -214,6 +237,17 @@ export function SubtaskBudgetDistribution({
                       value={recordedPeso(item.returnable)}
                     />
                   )}
+                  {gtCentavos(assignedCashTotal, 0) && (
+                    <LabelValue
+                      label="Cash on hand"
+                      value={`${formatPeso(assignedCashTotal)}${
+                        gtCentavos(assignedCashSpent, 0)
+                          ? ` · ${formatPeso(assignedCashSpent)} spent`
+                          : ""
+                      }`}
+                      tone="success"
+                    />
+                  )}
                 </DetailGroup>
                 {item.blocked && (
                   <Notice tone="warning">
@@ -230,6 +264,19 @@ export function SubtaskBudgetDistribution({
                     Manage budget
                   </Button>
                 )}
+                {canManage &&
+                  !!onAssignCash &&
+                  !item.finished &&
+                  !taskFinished && (
+                    <Button
+                      variant="outline"
+                      icon={<Banknote size={15} color={palette.primary} />}
+                      disabled={readOnly}
+                      onPress={() => onAssignCash(item.id)}
+                    >
+                      Assign cash
+                    </Button>
+                  )}
               </View>
             );
           })}

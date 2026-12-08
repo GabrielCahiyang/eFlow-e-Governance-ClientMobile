@@ -20,13 +20,82 @@ import { useAppearance, useTheme } from "./Appearance";
 import { isRawEntityId } from "../../shared/entityId";
 import { colors, dateLabel } from "./theme";
 import { userErrorMessage } from "../../shared/userMessages";
+import {
+  INPUT_LIMITS,
+  sanitizeDecimalInput,
+} from "../../../core/web/app/shared/inputLimits";
+import {
+  exceedsCentavos,
+  formatPeso,
+} from "../../../core/web/app/shared/currency";
+
+type TextLimitKey = {
+  [K in keyof typeof INPUT_LIMITS]: (typeof INPUT_LIMITS)[K] extends number
+    ? K
+    : never;
+}[keyof typeof INPUT_LIMITS];
+
+function formatMoneyDisplay(raw: string): string {
+  const cleaned = raw.replace(/,/g, "").trim();
+  if (!cleaned) return "";
+  const hasDot = cleaned.includes(".");
+  const [intPartRaw, decPart = ""] = cleaned.split(".");
+  const intDigits = intPartRaw.replace(/\D/g, "");
+  if (!intDigits && !hasDot) return "";
+  const formattedInt = (intDigits || "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return hasDot ? `${formattedInt}.${decPart.slice(0, 2)}` : formattedInt;
+}
+
 export function Field({
   label,
   error,
   required,
+  limitKey,
+  showCount,
+  hint,
+  maxLength,
+  value,
+  onChangeText,
   ...props
-}: TextInputProps & { label: string; error?: string; required?: boolean }) {
+}: TextInputProps & {
+  label: string;
+  error?: string;
+  required?: boolean;
+  limitKey?: TextLimitKey;
+  showCount?: boolean;
+  hint?: string;
+}) {
   const palette = useTheme();
+  const effectiveMaxLength =
+    maxLength ?? (limitKey ? INPUT_LIMITS[limitKey] : undefined);
+  const shouldShowCount = Boolean(
+    effectiveMaxLength && (showCount ?? Boolean(limitKey)),
+  );
+  const currentLength = typeof value === "string" ? value.length : 0;
+  const atLimit = Boolean(
+    shouldShowCount && effectiveMaxLength && currentLength >= effectiveMaxLength,
+  );
+  const nearLimit = Boolean(
+    shouldShowCount &&
+      effectiveMaxLength &&
+      currentLength >= Math.floor(effectiveMaxLength * 0.85) &&
+      !atLimit,
+  );
+  const hasDanger = Boolean(error || atLimit);
+  const counterColor = atLimit
+    ? palette.danger
+    : nearLimit
+      ? palette.warning
+      : palette.mutedLabel;
+
+  const handleChangeText = (next: string) => {
+    if (shouldShowCount && effectiveMaxLength && next.length > effectiveMaxLength) {
+      onChangeText?.(next.slice(0, effectiveMaxLength));
+      return;
+    }
+    onChangeText?.(next);
+  };
+
   return (
     <View style={s.field}>
       <Text style={s.label}>
@@ -39,13 +108,163 @@ export function Field({
         placeholderTextColor={palette.mutedLabel}
         selectionColor={palette.blue}
         {...props}
-        style={[s.input, props.multiline && s.multiline, props.style]}
+        value={value}
+        maxLength={effectiveMaxLength}
+        onChangeText={onChangeText ? handleChangeText : undefined}
+        style={[
+          s.input,
+          props.multiline && s.multiline,
+          hasDanger && { borderColor: palette.danger, borderWidth: 1.5 },
+          props.style,
+        ]}
       />
-      {!!error && (
-        <Text accessibilityRole="alert" style={s.error}>
-          {userErrorMessage(error, "action")}
-        </Text>
+      {(!!error || !!hint || shouldShowCount) && (
+        <View style={s.fieldMetaRow}>
+          <View style={s.fieldMetaLeft}>
+            {!!error ? (
+              <Text accessibilityRole="alert" style={[s.error, { color: palette.danger }]}>
+                {userErrorMessage(error, "action")}
+              </Text>
+            ) : atLimit && effectiveMaxLength ? (
+              <Text accessibilityRole="alert" style={[s.error, { color: palette.danger }]}>
+                Maximum {effectiveMaxLength.toLocaleString("en-US")} characters reached.
+              </Text>
+            ) : !!hint ? (
+              <Text style={[s.help, { color: palette.mutedLabel, marginTop: 0 }]}>
+                {hint}
+              </Text>
+            ) : null}
+          </View>
+          {shouldShowCount && effectiveMaxLength ? (
+            <Text style={[s.counterText, { color: counterColor }]}>
+              {currentLength.toLocaleString("en-US")} /{" "}
+              {effectiveMaxLength.toLocaleString("en-US")}
+            </Text>
+          ) : null}
+        </View>
       )}
+    </View>
+  );
+}
+
+export function MoneyField({
+  label,
+  value,
+  onChangeText,
+  max = INPUT_LIMITS.MONEY_MAX_LINE,
+  ceilingLabel,
+  placeholder = "0.00",
+  required,
+  disabled,
+  error,
+}: {
+  label: string;
+  value: string;
+  onChangeText: (raw: string) => void;
+  max?: number;
+  ceilingLabel?: string;
+  placeholder?: string;
+  required?: boolean;
+  disabled?: boolean;
+  error?: string;
+}) {
+  const palette = useTheme();
+  const [inputFeedback, setInputFeedback] = useState("");
+  const displayValue = formatMoneyDisplay(value);
+  const rawTrimmed = value.replace(/,/g, "").trim();
+  const numericValue =
+    rawTrimmed && /^\d+(?:\.\d{1,2})?$/.test(rawTrimmed)
+      ? Number(rawTrimmed)
+      : NaN;
+  const overCeiling = Boolean(
+    Number.isFinite(max) &&
+      max > 0 &&
+      Number.isFinite(numericValue) &&
+      exceedsCentavos(numericValue, max),
+  );
+  const ceilingError = overCeiling
+    ? `Exceeds maximum limit (${formatPeso(max)}).`
+    : "";
+  const effectiveError = error || ceilingError || inputFeedback;
+  const hasDanger = Boolean(effectiveError);
+
+  const handleChange = (typed: string) => {
+    const stripped = typed.replace(/[₱,\s]/g, "");
+    if (!stripped) {
+      setInputFeedback("");
+      onChangeText("");
+      return;
+    }
+    if (stripped.includes("-")) {
+      setInputFeedback("Negative amounts are not allowed.");
+      return;
+    }
+    const sanitized = sanitizeDecimalInput(stripped, Math.max(max, INPUT_LIMITS.MONEY_MAX_LINE), 2);
+    if (sanitized === null) {
+      setInputFeedback(
+        /\.\d{3,}/.test(stripped)
+          ? "Up to 2 decimal places only."
+          : "Numbers only.",
+      );
+      return;
+    }
+    setInputFeedback("");
+    onChangeText(sanitized);
+  };
+
+  return (
+    <View style={s.field}>
+      <Text style={s.label}>
+        {label}
+        {required ? " *" : ""}
+      </Text>
+      <View
+        style={[
+          s.moneyWrap,
+          {
+            backgroundColor: palette.surface,
+            borderColor: hasDanger ? palette.danger : palette.border,
+            borderWidth: hasDanger ? 1.5 : 1,
+            opacity: disabled ? 0.55 : 1,
+          },
+        ]}
+      >
+        <Text style={[s.moneyPrefix, { color: palette.mutedLabel }]}>₱</Text>
+        <TextInput
+          accessibilityLabel={label}
+          accessibilityHint={required ? "Required amount in Philippine pesos" : undefined}
+          keyboardType="decimal-pad"
+          editable={!disabled}
+          value={displayValue}
+          onChangeText={handleChange}
+          placeholder={placeholder}
+          placeholderTextColor={palette.mutedLabel}
+          selectionColor={palette.blue}
+          style={[s.moneyInput, { color: palette.text }]}
+        />
+      </View>
+      <View style={s.fieldMetaRow}>
+        <View style={s.fieldMetaLeft}>
+          {!!effectiveError && (
+            <Text
+              accessibilityRole="alert"
+              style={[s.error, { color: palette.danger }]}
+            >
+              {error ? userErrorMessage(error, "action") : effectiveError}
+            </Text>
+          )}
+        </View>
+        {Number.isFinite(max) && max > 0 && (
+          <Text
+            style={[
+              s.counterText,
+              { color: overCeiling ? palette.danger : palette.mutedLabel },
+            ]}
+          >
+            {ceilingLabel ?? `Max: ${formatPeso(max)}`}
+          </Text>
+        )}
+      </View>
     </View>
   );
 }
@@ -134,7 +353,7 @@ export function Choice({
         <ChevronDown size={18} color={palette.muted} />
       </Pressable>
       {!!error && !open && (
-        <Text accessibilityRole="alert" style={s.error}>
+        <Text accessibilityRole="alert" style={[s.error, { color: palette.danger }]}>
           {userErrorMessage(error, "action")}
         </Text>
       )}
@@ -179,7 +398,7 @@ export function Choice({
           />
         )}
         {!!error && (
-          <Text accessibilityRole="alert" style={s.error}>
+          <Text accessibilityRole="alert" style={[s.error, { color: palette.danger }]}>
             {userErrorMessage(error, "action")}
           </Text>
         )}
@@ -269,6 +488,7 @@ export function DateField({
   min,
   max,
   required,
+  error,
 }: {
   label: string;
   value: string;
@@ -277,6 +497,7 @@ export function DateField({
   min?: string;
   max?: string;
   required?: boolean;
+  error?: string;
 }) {
   const palette = useTheme();
   const [open, setOpen] = useState(false);
@@ -301,7 +522,10 @@ export function DateField({
           onChangeText={onChange}
           editable={!disabled}
           placeholder="YYYY-MM-DD"
-          style={s.input}
+          style={[
+            s.input,
+            !!error && { borderColor: palette.danger, borderWidth: 1.5 },
+          ]}
         />
       ) : (
         <>
@@ -310,11 +534,14 @@ export function DateField({
             accessibilityLabel={label}
             accessibilityHint={required ? "Required" : undefined}
             disabled={disabled}
-            style={s.choice}
+            style={[
+              s.choice,
+              !!error && { borderColor: palette.danger, borderWidth: 1.5 },
+            ]}
             onPress={() => setOpen(true)}
           >
             <Text style={s.choiceText}>
-              {value ? dateLabel(parsed.getTime()) : "Set date"}
+              {value ? dateLabel(value) : "Set date"}
             </Text>
             <ChevronDown size={17} color={palette.muted} />
           </Pressable>
@@ -342,6 +569,14 @@ export function DateField({
             </Pressable>
           )}
         </>
+      )}
+      {!!error && (
+        <Text
+          accessibilityRole="alert"
+          style={[s.error, { color: palette.danger }]}
+        >
+          {userErrorMessage(error, "action")}
+        </Text>
       )}
     </View>
   );
@@ -555,6 +790,39 @@ const s = StyleSheet.create({
   },
   multiline: { minHeight: 100, textAlignVertical: "top" },
   error: { fontSize: 12, color: colors.danger },
+  fieldMetaRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  fieldMetaLeft: {
+    flex: 1,
+    minWidth: 0,
+  },
+  counterText: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  moneyWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 10,
+    minHeight: 46,
+    paddingHorizontal: 13,
+    gap: 6,
+  },
+  moneyPrefix: {
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  moneyInput: {
+    flex: 1,
+    fontSize: 15,
+    fontVariant: ["tabular-nums"],
+    paddingVertical: 11,
+  },
   choice: {
     borderWidth: 1,
     borderColor: colors.border,

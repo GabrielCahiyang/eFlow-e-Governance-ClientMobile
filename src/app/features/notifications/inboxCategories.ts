@@ -43,6 +43,15 @@ export const workNotificationTypes = [
   "reminder",
   "status_change",
   "undo",
+  "workflow_approval",
+  "workflow_returned",
+  "workflow_completed",
+  "workflow_rejected",
+  "project_approval_request",
+  "project_retention_ready",
+  "project_retention_blocked",
+  "project_retention_notice",
+  "project_archive_blocked",
 ] as const;
 
 type CategorySource = {
@@ -56,7 +65,12 @@ export function notificationCategory(
 ): Exclude<InboxCategory, "all"> | undefined {
   const type = item.type ?? null;
   if (item.conversationId || type === "comment") return "messages";
-  if (type?.startsWith("petty_cash_") || item.financialRecordType)
+  if (
+    type?.startsWith("petty_cash_") ||
+    type?.startsWith("project_funding_") ||
+    type?.startsWith("budget_") ||
+    item.financialRecordType
+  )
     return "finance";
   if (type?.startsWith("collaboration_")) return "collaboration";
   if (type === null || (workNotificationTypes as readonly string[]).includes(type))
@@ -79,7 +93,7 @@ export function applyInboxCategory<Q>(query: Q, category: InboxCategory): Q {
       break;
     case "finance":
       q.is("conversation_id", null).or(
-        "type.like.petty_cash_*,and(financial_record_type.not.is.null,or(type.is.null,type.neq.comment))",
+        "type.like.petty_cash_*,type.like.project_funding_*,type.like.budget_*,and(financial_record_type.not.is.null,or(type.is.null,type.neq.comment))",
       );
       break;
     case "collaboration":

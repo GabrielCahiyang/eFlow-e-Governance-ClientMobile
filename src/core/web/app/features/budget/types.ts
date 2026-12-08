@@ -69,6 +69,16 @@ export interface ProposalBudgetExpenseGroup {
   categories: ProposalBudgetCategoryGroup[];
 }
 
+export interface SyncedApprovalThresholdRule {
+  nodeKey: string;
+  label: string;
+  field: string;
+  op: "gt" | "gte" | "lt" | "lte";
+  value: number;
+}
+
+export type SyncedApprovalThresholdMap = Record<string, SyncedApprovalThresholdRule[]>;
+
 export interface DepartmentBudgetSummary {
   id: string;
   orgId: string;
@@ -95,6 +105,10 @@ export interface DepartmentBudgetSummary {
   pettyCashAvailable: number;
   underutilizationThreshold: number;
   notes?: string;
+  approvalFlowThresholds?: SyncedApprovalThresholdMap;
+  lastWorkflowThresholdSyncAt?: string | null;
+  lastWorkflowThresholdSyncByName?: string | null;
+  lastWorkflowThresholdSyncSummary?: string | null;
   lockedAt?: number;
   updatedAt?: number;
 }
@@ -364,6 +378,160 @@ export interface SubtaskFundingCap {
   reason: string;
 }
 
+export type WorkCashSourceKind = "task_cash_release" | "office_petty_cash";
+
+export interface TaskCashReleaseFundingLine extends CashFundingLine {
+  allocatedAmount?: number;
+  unrequestedAmount?: number;
+  assignedToTask?: number;
+  assignedToSubtasks?: number;
+  unassignedAmount?: number;
+  recordedReceiptsTotal?: number;
+}
+
+export interface TaskCashReleasePool {
+  requestId: string;
+  requestNumber: number;
+  purpose: string;
+  status: string;
+  sourceLabels: string[];
+  fundingLines: TaskCashReleaseFundingLine[];
+  releasedAmount: number;
+  assignedToTask: number;
+  assignedToSubtasks: number;
+  unassignedAmount: number;
+  recordedReceiptsTotal: number;
+  liquidationDueAt?: string | null;
+  holderId?: string;
+  holderName: string;
+  isCurrentHolder: boolean;
+  acknowledged: boolean;
+}
+
+export interface OfficePettyCashReleasePool {
+  officeCashRequestId: string;
+  purpose: string;
+  releasedAmount: number;
+  assignedHere: number;
+  assignedElsewhere: number;
+  unassignedAmount: number;
+  recordedReceiptsTotal: number;
+  liquidationDueAt?: string | null;
+  holderId?: string;
+  holderName: string;
+  isCurrentHolder: boolean;
+}
+
+export interface WorkCashAssignmentReceipt {
+  id: string;
+  assignmentId: string;
+  taskId?: string;
+  subtaskId?: string | null;
+  subtaskTitle?: string | null;
+  vendor: string;
+  receiptNumber: string;
+  receiptDate: string;
+  description: string;
+  amount: number;
+  items: ReceiptItem[];
+  fileName: string;
+  filePath: string;
+  mimeType: string;
+  fileSize: number;
+  uploadedBy: string;
+  uploadedByName: string;
+  createdAt?: string;
+  canDelete?: boolean;
+  receiptReviewStatus?: AssignmentReceiptReviewStatus;
+  locked?: boolean;
+  accountingDecidedAt?: string | null;
+  accountingDecidedByName?: string;
+}
+
+export type AssignmentReceiptReviewStatus =
+  | "open"
+  | "pending_accounting"
+  | "approved"
+  | "changes_requested";
+
+export interface WorkCashAssignment {
+  id: string;
+  sourceKind: WorkCashSourceKind;
+  sourceRequestId: string;
+  allocationLineId?: string | null;
+  sourceLabel: string;
+  sourceOrgId?: string;
+  fundingLines: CashFundingLine[];
+  taskId: string;
+  subtaskId?: string | null;
+  subtaskTitle?: string | null;
+  amount: number;
+  recordedSpent: number;
+  unspentAmount: number;
+  status: "active" | "recalled" | "settled";
+  receiptReviewStatus?: AssignmentReceiptReviewStatus;
+  returnedToPoolAmount?: number;
+  accountingDecisionReason?: string | null;
+  receiptSubmittedAt?: string | null;
+  note: string;
+  assignedBy: string;
+  assignedByName: string;
+  canLogReceipt: boolean;
+  canRecall: boolean;
+  receipts: WorkCashAssignmentReceipt[];
+}
+
+export interface PendingAssignmentReceiptReview {
+  assignmentId: string;
+  orgId: string;
+  taskId: string;
+  taskTitle: string;
+  subtaskId?: string | null;
+  subtaskTitle?: string | null;
+  sourceKind: WorkCashSourceKind;
+  sourceLabel: string;
+  amount: number;
+  returnedToPoolAmount: number;
+  submittedAt?: string | null;
+  submittedBy?: string | null;
+  submittedByName: string;
+  submissionNote: string;
+  workAccepted: boolean;
+  canDecide: boolean;
+  receipts: Array<{
+    id: string;
+    vendor: string;
+    receiptNumber: string;
+    receiptDate: string;
+    description: string;
+    amount: number;
+    fileName: string;
+    filePath: string;
+    mimeType: string;
+    uploadedByName: string;
+  }>;
+}
+
+export interface TaskCashPoolsSummary {
+  cashOnHandTask: number;
+  cashOnHandAssigned: number;
+  cashOnHandUnassigned: number;
+  officePettyCashOnHand: number;
+  officePettyCashAssigned: number;
+  subtaskTaskCashAssigned: number;
+  subtaskOfficePettyCashAssigned: number;
+  unrequestedBudget: number;
+}
+
+export interface TaskCashPools {
+  canAssignCash: boolean;
+  completionSubmitted?: boolean;
+  taskCashReleases: TaskCashReleasePool[];
+  officePettyCashReleases: OfficePettyCashReleasePool[];
+  assignments: WorkCashAssignment[];
+  totals: TaskCashPoolsSummary;
+}
+
 export interface TaskFundingContext {
   funded: boolean;
   supportsItemizedCash?: boolean;
@@ -376,11 +544,13 @@ export interface TaskFundingContext {
   available: number;
   taskLeaderId?: string;
   cap?: SubtaskFundingCap;
+  subtaskBudgetBlocked?: boolean;
   lines: TaskFundingLine[];
   distribution?: SubtaskBudgetDistribution;
   canManageDistribution?: boolean;
   subtaskBudgets?: SubtaskBudgetRow[];
   parentSources?: { id: string; name: string; available: number }[];
+  cashPools?: TaskCashPools;
 }
 
 export interface SubtaskBudgetDistribution {
@@ -404,11 +574,26 @@ export interface SubtaskBudgetRow {
   blocked: boolean;
 }
 
+export interface SubtaskAllocationContext {
+  canAllocate: boolean;
+  reason?: string;
+  lines: { id: string; name: string; available: number }[];
+}
+
 export interface DepartmentBudgetBundle {
   budgetVersions?: OfficeBudgetVersion[];
   canAdjustBudget?: boolean;
   readjustmentBlockedByProjects?: boolean;
   releaseScheduleAvailable?: boolean;
+  budgetStatus?: FiscalBudgetStatus;
+  pettyCashLimit?: number;
+  perReceiptLimit?: number;
+  allowReceiptLimitOverride?: boolean;
+  liquidationDueDays?: number;
+  approvalFlowThresholds?: SyncedApprovalThresholdMap;
+  lastWorkflowThresholdSyncAt?: string | null;
+  lastWorkflowThresholdSyncByName?: string | null;
+  lastWorkflowThresholdSyncSummary?: string | null;
   summary: DepartmentBudgetSummary | null;
   sections?: BudgetSection[];
   sectionsAvailable?: boolean;
@@ -423,6 +608,7 @@ export interface DepartmentBudgetBundle {
   releases: PettyCashRelease[];
   liquidations: PettyCashLiquidation[];
   ledger: BudgetLedgerEntry[];
+  ledgerCount?: number;
   adjustments: DepartmentBudgetAdjustment[];
   schemaWarnings?: string[];
 }
@@ -441,6 +627,15 @@ export interface ReceiptDraft {
   amount: number;
   overrideReason?: string;
   file?: File;
+  existingFile?: {
+    fileName: string;
+    filePath: string;
+    mimeType: string;
+    fileSize: number;
+  };
+  originLabel?: string;
+  locked?: boolean;
+  approvedByName?: string;
   items?: ReceiptItem[];
 }
 

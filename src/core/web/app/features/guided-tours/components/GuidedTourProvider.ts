@@ -1,5 +1,7 @@
 // Type declarations extracted from the web presentation module.
+import type {Context} from "react";
 import type {ReactNode} from "react";
+
 import type { GuidedTourKind, GuidedTourProgress, GuidedTourSection, GuidedTourStep } from "../types";
 interface GuidedTourContextValue {
     isTourActive: boolean;

@@ -1,4 +1,4 @@
 
-export { approvedWorkProgress, workStateLabel } from './selectors';
+export { approvedWorkProgress, directWorkProgress, workStateLabel } from './selectors';
 
 export type { WorkUpdate } from './types';

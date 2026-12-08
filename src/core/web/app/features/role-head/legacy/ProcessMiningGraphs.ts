@@ -1,5 +1,6 @@
 // Type declarations extracted from the web presentation module.
 
+
 type FlowNode = {
     id: string;
     label: string;

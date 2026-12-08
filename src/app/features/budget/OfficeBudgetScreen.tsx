@@ -1,15 +1,17 @@
 import { officeLabel as mobileOfficeLabel } from "../../shared/officeLabels";
 import { recordedPeso } from "../../components/ui/theme";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { useIsFocused } from "@react-navigation/native";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Clock3 from "lucide-react-native/icons/clock-3";
 import Coins from "lucide-react-native/icons/coins";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
 import Receipt from "lucide-react-native/icons/receipt";
 import RotateCcw from "lucide-react-native/icons/rotate-ccw";
+import Users from "lucide-react-native/icons/users";
 import Wallet from "lucide-react-native/icons/wallet";
 import {
   Button,
@@ -40,14 +42,29 @@ import { retryTransientRead } from "../../shared/retryTransientRead";
 import type { Navigate } from "../../shared/routes";
 import { supabase } from "../../../platform/supabase";
 import { getCurrentFiscalYear } from "../../../core/web/app/features/budget/constants";
-import { officeFinancialSummary } from "./officeFinancialSummary";
+import { formatManilaDateTime } from "../../../core/web/app/shared/calendarDisplay";
+import { sumByCentavos } from "../../../core/web/app/shared/currency";
+import { isAdminRole } from "../../../core/web/app/shared/roles";
+import { hasAccountingOverviewAccess } from "../../shared/roleAccess";
+import { WORKFLOWS_CHANGED_EVENT } from "../../../core/web/app/features/workflows/services/workflowService";
+import { nativeWindow } from "../../../platform/webRuntime";
+import {
+  officeFinancialSummary,
+  readOfficeBudgetMonetaryLock,
+} from "./officeFinancialSummary";
+import { FiscalBudgetLockBanner } from "./FiscalBudgetLockBanner";
+import { AssignmentReceiptReviewsCard } from "./AssignmentReceiptReviewsCard";
+import { fetchPendingAssignmentReceiptReviews } from "../../../core/web/app/features/budget/services/workCashAssignmentService";
 import { budgetReportRead } from "../../../core/web/app/features/budget/services/budgetReportReads";
 import { readOfficeCashRequest } from "./focusedSubtaskFunding";
 import { useCashRequestUpdates } from "./useCashRequestUpdates";
 import { useOfficeFinanceUpdates } from "./useOfficeFinanceUpdates";
 import { BudgetReleaseHistory } from "./BudgetReleaseHistory";
 import { CashRequestCard } from "./CashRequestCard";
+import { ProjectFundingCertificationsCard } from "./ProjectFundingCertificationsCard";
+import { fetchPendingProjectFundingCertifications } from "./projectFundingCertificationService";
 import { financialOffices } from "./financialScope";
+import { ApprovalStageBadgeButton, useWorkflowStates } from "../workflows";
 import {
   accountingView,
   accountingRequestVisible,
@@ -55,6 +72,7 @@ import {
   cashRequestAmount,
   cashRequestReference,
   cashWorkflowStages,
+  isPendingCashApprovalStatus,
   releasedStatuses,
   reviewStatuses,
 } from "./mobileFinanceScope";
@@ -79,7 +97,7 @@ export function OfficeBudgetScreen({
   const { isDark } = useAppearance();
   const { fontScale, width } = useWindowDimensions();
   const stackSummary = fontScale > 1.35 || width < 330;
-  const accounting = profile?.role === "accounting_staff";
+  const accounting = hasAccountingOverviewAccess(profile, can);
   const view = accountingView(initialView);
   const focused = useIsFocused();
   const [selectedOffice, setOffice] = useState(officeId || "");
@@ -91,12 +109,35 @@ export function OfficeBudgetScreen({
     () => financialOffices(profile!.id, profile!.org_id || ""),
     !!profile && accounting,
   );
+  const recordWorkflowIds = useMemo(
+    () => (recordId ? [recordId] : []),
+    [recordId],
+  );
+  const recordWorkflow = useWorkflowStates(
+    "petty_cash_request",
+    recordWorkflowIds,
+    view === "requests" && !!recordId && !!profile,
+  );
+  const recordWorkflowState = recordId
+    ? (recordWorkflow.states[recordId] ?? null)
+    : null;
+  const hasRecordWorkflowAccess = Boolean(
+    recordWorkflowState &&
+      recordWorkflowState.instanceStatus === "in_progress" &&
+      recordWorkflowState.canAct &&
+      recordWorkflowState.tokenId,
+  );
+  const canReadDetail =
+    can("navigation.accounting_releases") ||
+    can("navigation.department_budgets") ||
+    hasRecordWorkflowAccess;
   const otherOffice = scopes.data?.find(
     (office) => office.id === selectedOffice,
   );
   const orgId =
     selectedOffice && selectedOffice !== profile?.org_id
-      ? (!scopes.error ? otherOffice?.id : undefined) || ""
+      ? (!scopes.error ? otherOffice?.id : undefined) ||
+        (!accounting && hasRecordWorkflowAccess ? selectedOffice : "")
       : profile?.org_id || "";
   const officeName = mobileOfficeLabel(otherOffice?.name || organization?.name);
   const detail = useFacts(
@@ -107,7 +148,7 @@ export function OfficeBudgetScreen({
       !!recordId &&
       !!orgId &&
       !!profile &&
-      can("navigation.accounting_releases"),
+      canReadDetail,
   );
   const years = useFacts(
     `budget-years:${profile?.id}:${orgId}`,
@@ -172,14 +213,54 @@ export function OfficeBudgetScreen({
     () => officeFinancialSummary(orgId, year),
     !!orgId && view === "overview",
   );
+  const monetaryLock = useFacts(
+    `mobile-budget-monetary-lock:${profile?.id}:${orgId}:${year}`,
+    () => readOfficeBudgetMonetaryLock(),
+    !!orgId && view === "overview" && !!profile,
+  );
+  const assignmentReviews = useFacts(
+    `office-assignment-receipt-reviews:${profile?.id}:${orgId}`,
+    async () => {
+      if (typeof supabase.rpc !== "function") return [];
+      try {
+        return await fetchPendingAssignmentReceiptReviews(orgId);
+      } catch {
+        return [];
+      }
+    },
+    !!orgId && view === "overview" && accounting && !!profile,
+  );
+  const fundingCerts = useFacts(
+    `office-funding-certs:${profile?.id}:${orgId}`,
+    () => fetchPendingProjectFundingCertifications(orgId),
+    !!orgId && view === "overview" && !!profile && !isAdminRole(profile.role),
+  );
   const [search, setSearch] = useState("");
   const [stage, setStage] = useState<
     "all" | "release" | "receipts" | "review" | "settled" | "requested"
   >("all");
   const data = detail.data;
+  const pendingQueueIds = useMemo(
+    () =>
+      (queue.error || years.error ? [] : queue.data || [])
+        .filter((request) => isPendingCashApprovalStatus(request.status))
+        .map((request) => request.id),
+    [queue.data, queue.error, years.error],
+  );
+  const queueWorkflow = useWorkflowStates(
+    "petty_cash_request",
+    pendingQueueIds,
+    view === "requests" && !recordId && !!profile && pendingQueueIds.length > 0,
+  );
   const visibleQueue = (
     queue.error || years.error ? [] : queue.data || []
-  ).filter((request) => accountingRequestVisible(request, accounting));
+  ).filter((request) => {
+    const wf = queueWorkflow.states[request.id];
+    const hasWorkflowAccess = Boolean(
+      wf && wf.instanceStatus === "in_progress" && wf.canAct && wf.tokenId,
+    );
+    return accountingRequestVisible(request, accounting, hasWorkflowAccess);
+  });
 
   const requestedStatuses: readonly string[] = cashWorkflowStages[0][1];
   const stageGroups = {
@@ -190,7 +271,7 @@ export function OfficeBudgetScreen({
     requested: visibleQueue.filter((r) => requestedStatuses.includes(r.status)),
   };
   const sumAmounts = (items: typeof visibleQueue) =>
-    items.reduce((sum, r) => sum + (cashRequestAmount(r).value ?? 0), 0);
+    sumByCentavos(items, (r) => cashRequestAmount(r).value ?? 0);
 
   const query = search.trim().toLowerCase();
   const requests = visibleQueue.filter((request) => {
@@ -252,7 +333,11 @@ export function OfficeBudgetScreen({
       ? data?.requests.find(
           (request) =>
             request.id === recordId &&
-            accountingRequestVisible(request, accounting),
+            accountingRequestVisible(
+              request,
+              accounting,
+              hasRecordWorkflowAccess,
+            ),
         )
       : undefined;
 
@@ -277,9 +362,60 @@ export function OfficeBudgetScreen({
     activeRequest?.subtaskId,
   );
   const refreshFinance = useCallback(async () => {
-    await Promise.all([summary.refresh(), queue.refresh()]);
-  }, [summary.refresh, queue.refresh]);
+    await Promise.all([
+      summary.refresh(),
+      monetaryLock.refresh(),
+      assignmentReviews.refresh(),
+      fundingCerts.refresh(),
+      queue.refresh(),
+      queueWorkflow.refresh(),
+    ]);
+  }, [
+    summary.refresh,
+    monetaryLock.refresh,
+    assignmentReviews.refresh,
+    fundingCerts.refresh,
+    queue.refresh,
+    queueWorkflow.refresh,
+  ]);
   useOfficeFinanceUpdates(orgId, year, focused && !recordId, refreshFinance);
+  useEffect(() => {
+    if (!focused || view !== "overview" || !orgId) return;
+    const onProjectFundingChanged = () => {
+      void fundingCerts.refresh();
+      void monetaryLock.refresh();
+    };
+    const onAssignmentReceiptsChanged = () => void assignmentReviews.refresh();
+    nativeWindow.addEventListener("eflow:project-setup", onProjectFundingChanged);
+    nativeWindow.addEventListener(WORKFLOWS_CHANGED_EVENT, onProjectFundingChanged);
+    nativeWindow.addEventListener(
+      "eflow:subtask-budget-changed",
+      onAssignmentReceiptsChanged,
+    );
+    nativeWindow.addEventListener(
+      "eflow:expenses-updated",
+      onAssignmentReceiptsChanged,
+    );
+    return () => {
+      nativeWindow.removeEventListener("eflow:project-setup", onProjectFundingChanged);
+      nativeWindow.removeEventListener(WORKFLOWS_CHANGED_EVENT, onProjectFundingChanged);
+      nativeWindow.removeEventListener(
+        "eflow:subtask-budget-changed",
+        onAssignmentReceiptsChanged,
+      );
+      nativeWindow.removeEventListener(
+        "eflow:expenses-updated",
+        onAssignmentReceiptsChanged,
+      );
+    };
+  }, [
+    focused,
+    view,
+    orgId,
+    fundingCerts.refresh,
+    monetaryLock.refresh,
+    assignmentReviews.refresh,
+  ]);
   const pageTitle = recordId
     ? "Cash request"
     : view === "overview"
@@ -295,9 +431,20 @@ export function OfficeBudgetScreen({
       title={pageTitle}
       description={pageSubtitle}
       onRefresh={() => {
-        if (view === "overview") return summary.refresh();
-        if (recordId) return detail.refresh();
-        return Promise.all([years.refresh(), queue.refresh()]);
+        if (view === "overview")
+          return Promise.all([
+            summary.refresh(),
+            monetaryLock.refresh(),
+            assignmentReviews.refresh(),
+            fundingCerts.refresh(),
+          ]);
+        if (recordId)
+          return Promise.all([detail.refresh(), recordWorkflow.refresh()]);
+        return Promise.all([
+          years.refresh(),
+          queue.refresh(),
+          queueWorkflow.refresh(),
+        ]);
       }}
     >
       {accounting && !!scopes.error && (
@@ -369,11 +516,33 @@ export function OfficeBudgetScreen({
           <Empty kind="finance" compact title="Office access unavailable" />
         )
       ) : view === "overview" ? (
-        <Card
-          title="Office budget summary"
-          icon={<Wallet size={16} color={palette.primary} />}
-          badge={`FY ${year}`}
-        >
+        <>
+          <ProjectFundingCertificationsCard
+            items={fundingCerts.error ? [] : (fundingCerts.data ?? [])}
+            loading={fundingCerts.loading && !fundingCerts.data}
+            error={
+              fundingCerts.error
+                ? "Project funding approvals could not be loaded."
+                : undefined
+            }
+            onRetry={fundingCerts.refresh}
+            onChanged={refreshFinance}
+            onOpenProject={(projectId, title) =>
+              navigate({ name: "project", id: projectId, view: "funding", title })
+            }
+          />
+          {accounting && (
+            <AssignmentReceiptReviewsCard
+              items={assignmentReviews.error ? [] : (assignmentReviews.data ?? [])}
+              canSettle={accounting && can("accounting.settle_liquidation")}
+              onChanged={refreshFinance}
+            />
+          )}
+          <Card
+            title="Office budget summary"
+            icon={<Wallet size={16} color={palette.primary} />}
+            badge={`FY ${year}`}
+          >
           {summary.error ? (
             <ErrorState
               error={summary.error}
@@ -411,6 +580,12 @@ export function OfficeBudgetScreen({
                   value={recordedPeso(summary.data.settled)}
                 />
               </DetailGroup>
+              <FiscalBudgetLockBanner
+                orgId={orgId}
+                fiscalYear={year}
+                summary={summary.data}
+                monetaryLock={monetaryLock.data ?? null}
+              />
               <Notice tone="neutral">
                 Only released budget can be committed.
               </Notice>
@@ -425,6 +600,7 @@ export function OfficeBudgetScreen({
             />
           )}
         </Card>
+        </>
       ) : (
         <>
           {!recordId && canSwitchContext && (
@@ -479,6 +655,8 @@ export function OfficeBudgetScreen({
                 key={activeRequest.id}
                 request={activeRequest}
                 bundle={data}
+                workflowState={recordWorkflowState}
+                workflowLoading={recordWorkflow.loading}
                 focusedReleaseId={releaseId}
                 onOpenProject={
                   !linkedWork.error && linkedWork.data?.linked_project_id
@@ -494,7 +672,9 @@ export function OfficeBudgetScreen({
                   !!detail.error ||
                   !!(otherOffice && ((scopes.loading && !scopes.data) || scopes.error))
                 }
-                onSaved={detail.refresh}
+                onSaved={async () => {
+                  await Promise.all([detail.refresh(), recordWorkflow.refresh()]);
+                }}
                 onCorrect={() =>
                   navigate({
                     name: "task",
@@ -604,6 +784,23 @@ export function OfficeBudgetScreen({
                   <View style={s.rowsList}>
                     {requests.map((request) => {
                       const amount = cashRequestAmount(request);
+                      const wf = queueWorkflow.states[request.id] ?? null;
+                      const hasActiveWorkflow = Boolean(
+                        isPendingCashApprovalStatus(request.status) &&
+                          wf &&
+                          wf.instanceStatus === "in_progress",
+                      );
+                      const wfTitle = `${cashRequestReference(request.requestNumber)} · ${request.purpose || "Cash request"}`;
+                      const showQuorum = Boolean(
+                        hasActiveWorkflow &&
+                          wf &&
+                          wf.approvalPolicy === "all_in_scope" &&
+                          wf.approvalsRequired > 1,
+                      );
+                      const dueLabel =
+                        hasActiveWorkflow && wf?.dueAt
+                          ? formatManilaDateTime(wf.dueAt, "")
+                          : "";
                       return (
                         <Pressable
                           key={request.id}
@@ -659,12 +856,122 @@ export function OfficeBudgetScreen({
                               {cashRequestReference(request.requestNumber)} ·{" "}
                               {amount.label}
                             </Text>
-                            <Status
-                              value={request.status}
-                              domain="finance"
-                              variant="pill"
-                            />
+                            {hasActiveWorkflow && wf?.instanceId ? (
+                              <ApprovalStageBadgeButton
+                                entityType="petty_cash_request"
+                                entityId={request.id}
+                                entityTitle={wfTitle}
+                                workflowState={wf}
+                              />
+                            ) : (
+                              <Status
+                                value={request.status}
+                                domain="finance"
+                                variant="pill"
+                              />
+                            )}
                           </View>
+                          {hasActiveWorkflow &&
+                            wf &&
+                            (wf.canAct ||
+                              wf.targetRoleLabel ||
+                              showQuorum ||
+                              dueLabel) && (
+                              <View style={s.wfMetaRow}>
+                                {Boolean(wf.canAct && wf.tokenId) && (
+                                  <View
+                                    style={[
+                                      s.wfPill,
+                                      {
+                                        backgroundColor: palette.warningSoft,
+                                        borderColor: withOpacity(
+                                          palette.warning,
+                                          0.4,
+                                        ),
+                                      },
+                                    ]}
+                                  >
+                                    <Text
+                                      style={[
+                                        s.wfPillText,
+                                        { color: palette.warning },
+                                      ]}
+                                    >
+                                      Action needed
+                                    </Text>
+                                  </View>
+                                )}
+                                {!!wf.targetRoleLabel && (
+                                  <View
+                                    style={[
+                                      s.wfPill,
+                                      {
+                                        backgroundColor: palette.surface,
+                                        borderColor: palette.border,
+                                      },
+                                    ]}
+                                  >
+                                    <Text
+                                      style={[
+                                        s.wfPillText,
+                                        { color: palette.text },
+                                      ]}
+                                    >
+                                      {wf.targetRoleLabel}
+                                    </Text>
+                                  </View>
+                                )}
+                                {showQuorum && (
+                                  <View
+                                    style={[
+                                      s.wfPill,
+                                      {
+                                        backgroundColor: palette.primarySoft,
+                                        borderColor: withOpacity(
+                                          palette.primary,
+                                          0.35,
+                                        ),
+                                      },
+                                    ]}
+                                  >
+                                    <Users size={11} color={palette.primary} />
+                                    <Text
+                                      style={[
+                                        s.wfPillText,
+                                        { color: palette.primary },
+                                      ]}
+                                    >
+                                      {wf.approvalsRecorded}/
+                                      {wf.approvalsRequired} approved
+                                    </Text>
+                                  </View>
+                                )}
+                                {!!dueLabel && (
+                                  <View
+                                    style={[
+                                      s.wfPill,
+                                      {
+                                        backgroundColor: palette.surface,
+                                        borderColor: palette.border,
+                                      },
+                                    ]}
+                                  >
+                                    <Clock3
+                                      size={11}
+                                      color={palette.mutedLabel}
+                                    />
+                                    <Text
+                                      style={[
+                                        s.wfPillText,
+                                        { color: palette.mutedLabel },
+                                      ]}
+                                    >
+                                      Due {dueLabel}
+                                    </Text>
+                                  </View>
+                                )}
+                              </View>
+                            )}
                         </Pressable>
                       );
                     })}
@@ -860,6 +1167,27 @@ const s = StyleSheet.create({
   },
   refPlain: {
     fontSize: 11.5,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  wfMetaRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+  },
+  wfPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  wfPillText: {
+    fontSize: 11,
+    lineHeight: 14,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },

@@ -32,7 +32,16 @@ export function inboxDestinationLabel(route?: AppRoute) {
           : "View task";
   if (route.name === "project" || route.name === "personal_project")
     return route.nodeId ? "View subtask" : "View project";
-  if (route.name === "financial_reviews") return "View financial record";
+  if (route.name === "financial_reviews")
+    return route.recordType === "office_petty_cash"
+      ? "View Office petty cash"
+      : "View financial record";
+  if (route.name === "inbox" && route.view === "decisions")
+    return "Open Reviews";
+  if (route.name === "budget" || route.name === "accounting_releases")
+    return "View funding";
+  if (route.name === "settings" && route.view === "security")
+    return "View security settings";
   if (route.name === "announcements") return "View announcement";
   if (route.name === "messages") return route.recordId ? "View mentioned message" : "View conversation";
   if (route.name === "performance" || route.name === "intelligence")

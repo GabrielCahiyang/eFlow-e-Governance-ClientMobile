@@ -65,19 +65,94 @@ export function inboxUpdateRoute(
   )
     return { name: "financial_reviews", id: item.financialRecordId };
   const kind = resolved?.intent.kind;
+  if (kind === "security") {
+    if (item.type === "security_new_sign_in") {
+      return { name: "settings", view: "security", title: "Security" };
+    }
+    return undefined;
+  }
   if (kind === "announcement") return { name: "announcements" };
   if (kind === "team_intelligence")
     return { name: role === "head" ? "intelligence" : "performance" };
-  if (kind === "budget" && item.taskId)
-    return {
-      name: "task",
-      id: item.taskId,
-      projectId: item.projectId,
-      nodeId: item.workNodeId,
-      view: "budget",
-      recordId: item.financialRecordId,
-      recordType: item.financialRecordType,
-    };
+  if (kind === "project_approval" || kind === "project_completion_review") {
+    if (item.projectId) return { name: "project", id: item.projectId };
+    return { name: "inbox", view: "decisions", title: "Reviews" };
+  }
+  if (kind === "workflow") {
+    if (item.taskId) {
+      return {
+        name: "task",
+        id: item.taskId,
+        projectId: item.projectId,
+        nodeId: item.workNodeId,
+        view: item.workNodeId
+          ? "subitems"
+          : item.type === "workflow_returned"
+            ? "details"
+            : "review",
+      };
+    }
+    if (item.projectId) return { name: "project", id: item.projectId };
+    if (item.financialRecordType === "office_petty_cash") {
+      return {
+        name: "financial_reviews",
+        recordType: "office_petty_cash",
+        recordId: item.financialRecordId,
+        financialOfficeId: item.orgId,
+      };
+    }
+    if (item.financialRecordId || item.financialRecordType) {
+      return {
+        name: role === "accounting_staff" ? "accounting_releases" : "budget",
+        view: "requests",
+        recordId: item.financialRecordId,
+        recordType: item.financialRecordType,
+        financialOfficeId: item.orgId,
+      };
+    }
+    return { name: "inbox", view: "decisions", title: "Reviews" };
+  }
+  if (kind === "budget") {
+    if (item.taskId) {
+      return {
+        name: "task",
+        id: item.taskId,
+        projectId: item.projectId,
+        nodeId: item.workNodeId,
+        view: "budget",
+        recordId: item.financialRecordId,
+        recordType: item.financialRecordType,
+      };
+    }
+    if (item.financialRecordType === "office_petty_cash") {
+      return {
+        name: "financial_reviews",
+        recordType: "office_petty_cash",
+        recordId: item.financialRecordId,
+        financialOfficeId: item.orgId,
+      };
+    }
+    if (item.financialRecordType === "project_funding" && item.projectId) {
+      return { name: "project", id: item.projectId, view: "budget" };
+    }
+    if (role === "accounting_staff") {
+      return {
+        name: "accounting_releases",
+        recordId: item.financialRecordId,
+        recordType: item.financialRecordType,
+        financialOfficeId: item.orgId,
+      };
+    }
+    if (role === "head") {
+      return {
+        name: "budget",
+        view: "requests",
+        recordId: item.financialRecordId,
+        recordType: item.financialRecordType,
+        financialOfficeId: item.orgId,
+      };
+    }
+  }
   if (item.taskId) {
     // Old subitem notices do not have a reliable node identifier.
     const branch =

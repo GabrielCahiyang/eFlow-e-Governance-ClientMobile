@@ -1,6 +1,7 @@
   import { supabase } from "../../lib/supabase";
   import { controlPanelFetch } from "../shared/controlPanelClient";
   import { validateOutgoingChatContent } from "../features/chat-calls/services/chatModerationService";
+  import { removeChatImage } from "../features/chat-calls/services/chatImages";
 
   function validateOutgoingContent(content: string): void {
     const result = validateOutgoingChatContent(content);
@@ -14,6 +15,7 @@
     senderName: string;
     content: string;
     createdAt: number;
+    deleted?: boolean;
   }
 
   export interface ChatChannelSummary {
@@ -38,12 +40,12 @@
       senderName: (row.sender_name as string) || "",
       content: row.content as string,
       createdAt: new Date(row.created_at as string).getTime(),
+      deleted: Boolean(row.deleted_at),
     };
   }
 
   // ─── getChannelForTask ──────────────────────────────────────────────
-  // Returns null if the task has no assignee yet — the trigger only
-  // creates a channel once a task is actually assigned to someone.
+  // A task conversation is only visible to its current chat members.
   export async function getChannelForTask(taskId: string): Promise<string | null> {
     const { data } = await supabase
       .from("chat_channels")
@@ -89,8 +91,9 @@ export async function sendMessageWithMentions(
   senderId: string,
   senderName: string,
   content: string,
+  imagePath?: string,
 ): Promise<void> {
-  await sendMessage(channelId, senderId, senderName, content);
+  await sendMessage(channelId, senderId, senderName, content, imagePath);
 
   const mentionPattern = /@(\w+)/g;
   const mentioned = [...content.matchAll(mentionPattern)].map((m) => m[1]);
@@ -111,7 +114,7 @@ export async function sendMessageWithMentions(
         type: "comment",
         title: "You were mentioned",
         message: `${senderName} mentioned you: "${content.slice(0, 80)}"`,
-      });
+      }).catch(() => { /* The message was already saved. */ });
     }
   }
 }
@@ -121,15 +124,17 @@ export async function sendMessageWithMentions(
     senderId: string,
     senderName: string,
     content: string,
+    imagePath?: string,
   ): Promise<void> {
     const trimmed = content.trim();
-    if (!trimmed) return;
-    validateOutgoingContent(trimmed);
+    if (!trimmed && !imagePath) return;
+    if (trimmed) validateOutgoingContent(trimmed);
     const { error } = await supabase.from("chat_messages").insert({
       channel_id: channelId,
       sender_id: senderId,
       sender_name: senderName,
       content: trimmed,
+      ...(imagePath ? { image_path: imagePath } : {}),
     });
     if (error) throw error;
   }
@@ -145,16 +150,9 @@ export async function sendMessageWithMentions(
 
   // ─── deleteMessage ───────────────────────────────────────────────────
   export async function deleteMessage(messageId: string): Promise<void> {
-    const res = await controlPanelFetch("admin/chat/messages/delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messageId }),
-    });
-    if (!res.ok) {
-      const errText = await res.text();
-      console.error("FastAPI delete message error:", errText);
-      throw new Error(`Failed to delete message: ${errText}`);
-    }
+    const { data: attachment, error } = await supabase.rpc("remove_conversation_message", { p_message: messageId });
+    if (error) throw new Error(error.message);
+    if (typeof attachment === "string") void removeChatImage(attachment).catch(() => {});
   }
 
   // ─── updateMessageContent ────────────────────────────────────────────

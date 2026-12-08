@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Check from "lucide-react-native/icons/check";
 import ClipboardCheck from "lucide-react-native/icons/clipboard-check";
+import GitBranch from "lucide-react-native/icons/git-branch";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
 import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import RotateCcw from "lucide-react-native/icons/rotate-ccw";
@@ -36,12 +37,20 @@ import {
   assertWorkAcceptanceAvailable,
 } from "../budget";
 import {
+  ApprovalStageBadgeButton,
+  WorkflowActionBar,
+  useWorkflowStates,
+} from "../workflows";
+import {
   fetchTaskSubmissions,
   fetchSubmissionAttachments,
 } from "../../../core/web/app/features/reviews/services/reviewService";
 import { verifyTask } from "../../../core/web/app/features/tasks/services/taskService";
 import { rowToTask } from "../../../core/web/app/features/tasks/services/taskMapper";
 import type { Task } from "../../../core/web/app/features/tasks/taskTypes";
+import { formatManilaDateTime } from "../../../core/web/app/shared/calendarDisplay";
+import { isAdminRole } from "../../../core/web/app/shared/roles";
+import { getWorkflowEntityCapabilities } from "../../../core/web/app/features/workflows/types";
 import { supabase } from "../../../platform/supabase";
 import { nativeWindow } from "../../../platform/webRuntime";
 import { independentReviewAllowed } from "./reviewAccess";
@@ -79,19 +88,60 @@ export function TaskReviewPanel({
     () => fetchSubmissionAttachments(task.id, selected!.id),
     !!selected,
   );
+  const isAdmin = isAdminRole(profile?.role);
+  const wfEnabled = Boolean(
+    !isAdmin && profile?.id && task.status === "for_review" && !task.archivedAt,
+  );
+  const wfStates = useWorkflowStates("task_submission", [task.id], wfEnabled);
+  const workflowState = wfEnabled ? (wfStates.states[task.id] ?? null) : null;
+  const wfCaps = getWorkflowEntityCapabilities("task_submission");
+
+  const latestSubmissionPending = latest?.status === "pending";
+  const isSelectedLatest = Boolean(selected && selected.id === latest?.id);
+  const isLatestSubmitter = Boolean(
+    profile?.id && latest?.submitterId === profile.id,
+  );
+  const activeWorkflowCanAct = Boolean(
+    !readOnly &&
+      !isAdmin &&
+      (!submissions.loading || !!submissions.data) &&
+      !submissions.error &&
+      task.status === "for_review" &&
+      !task.archivedAt &&
+      isSelectedLatest &&
+      latestSubmissionPending &&
+      !isLatestSubmitter &&
+      workflowState?.instanceStatus === "in_progress" &&
+      workflowState.canAct &&
+      workflowState.tokenId,
+  );
+  const waitingOnOtherWorkflowStage = Boolean(
+    !isAdmin &&
+      (!submissions.loading || !!submissions.data) &&
+      !submissions.error &&
+      task.status === "for_review" &&
+      !task.archivedAt &&
+      isSelectedLatest &&
+      latestSubmissionPending &&
+      workflowState?.instanceStatus === "in_progress" &&
+      !workflowState.canAct,
+  );
   const mayReview =
     !readOnly &&
+    !activeWorkflowCanAct &&
+    !waitingOnOtherWorkflowStage &&
     (!submissions.loading || !!submissions.data) &&
     !submissions.error &&
     !!selected &&
-    selected.id === latest?.id &&
+    isSelectedLatest &&
     independentReviewAllowed(task, selected, profile?.id, profile?.role);
+  const needsClearanceCheck = activeWorkflowCanAct || mayReview;
   const clearance = useFacts(
     "cash-clearance:" + scope,
     () => fetchTaskApprovalCashBlockers(task.id),
-    mayReview,
+    needsClearanceCheck,
   );
-  useCashRequestUpdates(task.id, mayReview, clearance.refresh);
+  useCashRequestUpdates(task.id, needsClearanceCheck, clearance.refresh);
 
   const decide = (approve: boolean) =>
     action.run(async () => {
@@ -142,23 +192,53 @@ export function TaskReviewPanel({
       } catch (error) {
         failure = error;
       }
-      const result = (await fetchTaskSubmissions(task.id)).find(
-        (item) => item.id === selected.id,
+      const [freshHistory, postTaskRes] = await Promise.all([
+        fetchTaskSubmissions(task.id),
+        supabase
+          .from("tasks")
+          .select("*")
+          .eq("id", task.id)
+          .is("deleted_at", null)
+          .single()
+          .then((res) => res, () => ({ data: null, error: null })),
+      ]);
+      const result = freshHistory.find((item) => item.id === selected.id);
+      const finalConfirmed =
+        result?.status === (approve ? "approved" : "changes_requested") &&
+        result.decidedBy === profile.id;
+      const postTask =
+        postTaskRes?.data && !postTaskRes.error
+          ? rowToTask(postTaskRes.data)
+          : null;
+      const stageForwarded = Boolean(
+        approve &&
+          freshHistory[0]?.id === selected.id &&
+          result?.status === "pending" &&
+          postTask &&
+          postTask.status === "for_review" &&
+          postTask.reviewerId &&
+          postTask.reviewerId !== profile.id,
       );
-      if (
-        result?.status !== (approve ? "approved" : "changes_requested") ||
-        result.decidedBy !== profile.id
-      ) {
+      if (!finalConfirmed && !stageForwarded) {
         if (failure instanceof Error) throw failure;
         throw new PublicMessageError(
           "The selected decision could not be confirmed. Refresh before trying again.",
         );
       }
       setFeedback("");
-      toast(approve ? "Work accepted. Any outstanding financial clearance remains required." : "Changes requested.", "success");
+      toast(
+        stageForwarded
+          ? "Stage approved — forwarded to next approver."
+          : approve
+            ? clearance.data?.length
+              ? "Work accepted. Any outstanding financial clearance remains required."
+              : "Work accepted."
+            : "Changes requested.",
+        "success",
+      );
       nativeWindow.dispatchEvent({ type: "eflow:work-updated" });
       await onSaved();
-      await submissions.refresh();
+      await Promise.all([submissions.refresh(), wfStates.refresh()]);
     }, "Review decision confirmed.");
 
   const insetSurface = isDark
@@ -335,7 +415,89 @@ export function TaskReviewPanel({
           </>
         )}
       </Card>
-      {mayReview && (
+      {activeWorkflowCanAct && workflowState?.tokenId && selected ? (
+        <Card
+          title={workflowState.nodeLabel || "Review stage"}
+          icon={<GitBranch size={16} color={palette.primary} />}
+          badge={`v${selected.version}`}
+          badgeTone="review"
+          style={{ gap: 12 }}
+        >
+          <View style={styles.workflowMetaRow}>
+            <ApprovalStageBadgeButton
+              entityType="task_submission"
+              entityId={task.id}
+              entityTitle={task.title}
+              workflowState={workflowState}
+              stageLabel="View steps"
+            />
+            {Boolean(workflowState.dueAt) && (
+              <Text style={[styles.dueText, { color: palette.mutedLabel }]}>
+                Due {formatManilaDateTime(workflowState.dueAt)}
+              </Text>
+            )}
+          </View>
+          {clearance.error ? (
+            <ErrorState
+              error={clearance.error}
+              retry={() => void clearance.refresh()}
+            />
+          ) : clearance.loading && !clearance.data ? (
+            <Loading label="Checking cash clearance" layout="verification" />
+          ) : clearance.data?.length ? (
+            <Notice tone="warning">
+              Accepting the work unlocks required receipts. Outstanding cash
+              still blocks final completion.
+            </Notice>
+          ) : null}
+          <WorkflowActionBar
+            tokenId={workflowState.tokenId}
+            instanceId={workflowState.instanceId}
+            mode="decide"
+            canReturn={workflowState.canReturn}
+            canReject={workflowState.canReject && wfCaps.allowRejection}
+            isRequester={isLatestSubmitter}
+            isAdmin={isAdmin}
+            readOnly={readOnly}
+            onCompleted={async () => {
+              await Promise.all([
+                onSaved(),
+                submissions.refresh(),
+                clearance.refresh(),
+                wfStates.refresh(),
+              ]);
+            }}
+          />
+        </Card>
+      ) : waitingOnOtherWorkflowStage && workflowState ? (
+        <Card
+          title="Approval in progress"
+          icon={<GitBranch size={16} color={palette.primary} />}
+          style={{ gap: 10 }}
+        >
+          <Text style={[styles.waitingCopy, { color: palette.text }]}>
+            Currently awaiting{" "}
+            <Text style={{ fontWeight: "700", color: palette.text }}>
+              {workflowState.nodeLabel || "another approval stage"}
+            </Text>
+            {workflowState.currentAssignees &&
+            workflowState.currentAssignees.length > 0
+              ? ` (${workflowState.currentAssignees.join(", ")})`
+              : workflowState.targetRoleLabel
+                ? ` (${workflowState.targetRoleLabel})`
+                : ""}{" "}
+            {workflowState.nextNodeLabel
+              ? `· Next: ${workflowState.nextNodeLabel}`
+              : "before the next review step."}
+          </Text>
+          <ApprovalStageBadgeButton
+            entityType="task_submission"
+            entityId={task.id}
+            entityTitle={task.title}
+            workflowState={workflowState}
+          />
+        </Card>
+      ) : mayReview ? (
         <Card
           title="Independent decision"
           icon={<ShieldCheck size={16} color={palette.primary} />}
@@ -389,7 +551,7 @@ export function TaskReviewPanel({
             Request changes
           </Button>
         </Card>
-      )}
+      ) : null}
       {!!action.error && <ErrorState context="action" error={action.error} />}
       {!!action.notice && <Notice tone="neutral">{action.notice}</Notice>}
       {!!attempted && !!action.error && (
@@ -534,5 +696,21 @@ const styles = StyleSheet.create({
   historyTitle: {
     fontSize: 13.5,
     fontWeight: "700",
+  },
+  workflowMetaRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  dueText: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontVariant: ["tabular-nums"],
+  },
+  waitingCopy: {
+    fontSize: 13,
+    lineHeight: 19,
   },
 });

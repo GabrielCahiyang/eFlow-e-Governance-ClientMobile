@@ -3,7 +3,9 @@ import {nativeWindow as __nativeWindow} from '../../../../platform/webRuntime';
 import { supabase } from "../../lib/supabase";
 import { fetchConfig } from "../../lib/supabaseService";
 import { SESSION_REFRESH_MESSAGE } from "./userFacingError";
-const RETRYABLE_GATEWAY_STATUSES = new Set([502, 503, 504, 530]);
+const RETRYABLE_GATEWAY_STATUSES = new Set([502, 503, 504, 524, 530]);
+const LOCAL_AI_HEALTH_CACHE_TTL_MS = 15000;
+let cachedLocalAiHealthyUntil = 0;
 export const AI_RESTARTING_MESSAGE = "The AI service is down. The system detected the outage and is automatically restarting the secure connection. Please try again shortly.";
 export const CONTROL_PANEL_UNAVAILABLE_MESSAGE = "The secure eFlow control service is unavailable. Please try again shortly.";
 const AI_HEARTBEAT_MAX_AGE_MS = 45000;
@@ -29,6 +31,7 @@ export type ControlPanelFetchOptions = {
     timeoutMs?: number;
     retryOnEndpointChange?: boolean;
     requireAiOnline?: boolean;
+    reconnectWaitMs?: number;
 };
 export function normalizeControlPanelBase(rawValue: string): string {
     const value = rawValue.trim().replace(/\/+$/, "");
@@ -79,7 +82,83 @@ export async function resolveAiControlPanelBase(): Promise<string> {
     }
     return runtime.endpoint;
 }
-export async function getAiEndpointStatus(): Promise<AiRuntimeState> { return nativeAiRuntimeState(); }
+function isLocalhostBrowser(): boolean {
+    return (typeof __nativeWindow !== "undefined" &&
+        ["localhost", "127.0.0.1"].includes(__nativeWindow.location.hostname));
+}
+async function checkLocalAiHealth(): Promise<boolean> {
+    if (!isLocalhostBrowser())
+        return false;
+    if (Date.now() < cachedLocalAiHealthyUntil)
+        return true;
+    try {
+        const resp = await fetch("/controlpanelEflow/api/ai/local-health");
+        if (!resp.ok)
+            return false;
+        const body = (await resp.json()) as {
+            local_ai?: boolean;
+        };
+        if (body.local_ai === true) {
+            cachedLocalAiHealthyUntil = Date.now() + LOCAL_AI_HEALTH_CACHE_TTL_MS;
+            return true;
+        }
+    }
+    catch {
+        // Local gateway or AI server is unreachable; fall back to remote discovery.
+    }
+    return false;
+}
+const AI_RUNTIME_CONFIG_KEYS = [
+    "ai_endpoint",
+    "ai_endpoint_status",
+    "ai_endpoint_status_message",
+    "ai_endpoint_heartbeat",
+] as const;
+let inFlightAiStatus: Promise<AiRuntimeState> | null = null;
+async function readAiRuntimeConfigsFallback(): Promise<[
+    string | null,
+    string | null,
+    string | null,
+    string | null
+]> {
+    const fromFn = (supabase as unknown as {
+        from?: (table: string) => unknown;
+    })?.from;
+    if (typeof fromFn === "function") {
+        try {
+            const table = (supabase as any).from("system_config");
+            const query = table?.select?.("key,value");
+            if (typeof query?.in === "function") {
+                const { data, error } = await query.in("key", [...AI_RUNTIME_CONFIG_KEYS]);
+                if (!error && Array.isArray(data)) {
+                    const map = new Map<string, string | null>();
+                    for (const row of data) {
+                        if (row && typeof row.key === "string") {
+                            map.set(row.key, typeof row.value === "string" ? row.value : null);
+                        }
+                    }
+                    const endpoint = map.get("ai_endpoint") ?? null;
+                    return [
+                        endpoint?.trim() ? endpoint : null,
+                        map.get("ai_endpoint_status") ?? null,
+                        map.get("ai_endpoint_status_message") ?? null,
+                        map.get("ai_endpoint_heartbeat") ?? null,
+                    ];
+                }
+            }
+        }
+        catch {
+            // Fall back to individual fetchConfig reads below.
+        }
+    }
+    return Promise.all([
+        readPublishedEndpoint(),
+        fetchConfig("ai_endpoint_status").catch(() => null),
+        fetchConfig("ai_endpoint_status_message").catch(() => null),
+        fetchConfig("ai_endpoint_heartbeat").catch(() => null),
+    ]);
+}
+export function getAiEndpointStatus(): Promise<AiRuntimeState> { return nativeAiRuntimeState(); }
 export function isAiHeartbeatFresh(heartbeat: string | null | undefined, now = Date.now()): boolean {
     if (!heartbeat)
         return false;
@@ -147,6 +226,7 @@ export async function controlPanelFetch(path: string, init: RequestInit = {}, op
         ? resolveAiControlPanelBase
         : resolveControlPanelBase;
     const firstBase = await resolveBase();
+    let lastResponse: Response | null = null;
     try {
         let response = await authenticatedFetch(firstBase, path, init, accessToken, options.timeoutMs);
         // A token can be revoked or rotated before its local expiry time. Recover
@@ -160,6 +240,7 @@ export async function controlPanelFetch(path: string, init: RequestInit = {}, op
         if (!retryOnEndpointChange || !RETRYABLE_GATEWAY_STATUSES.has(response.status)) {
             return response;
         }
+        lastResponse = response;
     }
     catch (error) {
         if (error instanceof Error && error.message === SESSION_REFRESH_MESSAGE)
@@ -169,12 +250,60 @@ export async function controlPanelFetch(path: string, init: RequestInit = {}, op
         }
     }
     // A Quick Tunnel can rotate after discovery. Refetch the published endpoint
-    // and retry exactly once — but only if the endpoint actually changed.
-    // If the URL is the same the server is genuinely down; propagate the error.
-    const refreshedBase = await resolveBase();
+    // and retry — waiting when reconnectWaitMs is configured so an in-progress
+    // rotation has time to publish its new URL.
+    let refreshedBase = await resolveBase().catch(() => firstBase);
+    const waitBudgetMs = Math.max(0, options.reconnectWaitMs ?? 0);
+    if (refreshedBase === firstBase && waitBudgetMs > 0) {
+        const waitDeadline = Date.now() + waitBudgetMs;
+        while (Date.now() < waitDeadline) {
+            const stepMs = Math.min(5000, Math.max(50, waitDeadline - Date.now()));
+            await new Promise((resolve) => globalThis.setTimeout(resolve, stepMs));
+            try {
+                if (options.requireAiOnline) {
+                    const runtime = await getAiEndpointStatus();
+                    if (runtime.endpoint &&
+                        (runtime.endpoint !== firstBase || runtime.status === "online")) {
+                        refreshedBase = runtime.endpoint;
+                        break;
+                    }
+                }
+                else {
+                    const candidate = await resolveBase();
+                    if (candidate && candidate !== firstBase) {
+                        refreshedBase = candidate;
+                        break;
+                    }
+                }
+            }
+            catch {
+                // Keep waiting until the reconnect budget expires.
+            }
+        }
+    }
     if (refreshedBase === firstBase) {
-        // Endpoint did not change — server is unreachable, surface a clear message.
-        throw new AiServiceUnavailableError("The AI service is unreachable. The secure tunnel may have gone offline. Please wait for it to restart automatically.");
+        let responseDetail = "";
+        if (lastResponse) {
+            try {
+                const body = (await lastResponse.clone().json()) as {
+                    detail?: unknown;
+                } | null;
+                if (body && typeof body.detail === "string" && body.detail.trim()) {
+                    responseDetail = body.detail.trim();
+                }
+            }
+            catch {
+                // Ignore non-JSON gateway responses.
+            }
+        }
+        if (options.requireAiOnline) {
+            throw new AiServiceUnavailableError(responseDetail ||
+                "The AI service is unreachable. The secure tunnel may have gone offline. Please wait for it to restart automatically.");
+        }
+        throw new ControlPanelUnavailableError(responseDetail ||
+            (isLocalhostBrowser()
+                ? "Local eFlow gateway (port 8322) is unreachable. Start both frontend and backend with `npm run dev` (or run `npm run dev:gateway`)."
+                : CONTROL_PANEL_UNAVAILABLE_MESSAGE));
     }
     return authenticatedFetch(refreshedBase, path, init, accessToken, options.timeoutMs);
 }

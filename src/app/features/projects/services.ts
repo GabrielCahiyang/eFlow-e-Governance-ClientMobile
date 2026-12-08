@@ -22,14 +22,18 @@ export async function fetchProjects(office?: string) {
     })
   ).filter((row) => row.status !== "planning").map(rowToProject);
 }
-export async function fetchProject(id: string) {
+export async function fetchProject(
+  id: string,
+  options?: { allowPlanning?: boolean },
+) {
   const { data, error } = await supabase
     .from("projects")
     .select("*")
     .eq("id", id)
     .maybeSingle();
   if (error) throw error;
-  if (!data || data.status === "planning") throw new PublicMessageError("This project is unavailable here.");
+  if (!data || (!options?.allowPlanning && data.status === "planning"))
+    throw new PublicMessageError("This project is unavailable here.");
   if (!verifiedProjectStatus(data.status))
     throw new Error("Project status is unavailable.");
   return rowToProject(data);

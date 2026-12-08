@@ -1,5 +1,6 @@
 // Type declarations extracted from the web presentation module.
 
+
 interface CommitteeCard {
     id: string;
     name: string;

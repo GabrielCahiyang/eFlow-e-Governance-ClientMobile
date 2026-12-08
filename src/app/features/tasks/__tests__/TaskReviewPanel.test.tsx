@@ -2,16 +2,32 @@ import { beforeEach, expect, jest, test } from "@jest/globals";
 import { AppState } from "react-native";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { TaskReviewPanel } from "../TaskReviewPanel";
+import { ToastProvider } from "../../../components/ui/Toast";
 import {
   fetchTaskSubmissions,
   fetchSubmissionAttachments,
 } from "../../../../core/web/app/features/reviews/services/reviewService";
 import { fetchTaskCashBlockers } from "../../../../core/web/app/features/budget/services/taskCashClearanceService";
 import { verifyTask } from "../../../../core/web/app/features/tasks/services/taskService";
+import {
+  advanceWorkflowToken,
+  fetchActiveEntityStates,
+  fetchEntityApprovalJourney,
+} from "../../../../core/web/app/features/workflows/services/workflowService";
 import { confirmAction } from "../../../shared/confirm";
 import type { Task } from "../../../../core/web/app/features/tasks/taskTypes";
 import type { ReviewSubmission } from "../../../../core/web/app/features/reviews/types";
 jest.mock("../../budget/workFinancialClearance", () => ({ assertWorkAcceptanceAvailable: jest.fn(async () => {}) }));
+jest.mock(
+  "../../../../core/web/app/features/workflows/services/workflowService",
+  () => ({
+    WORKFLOWS_CHANGED_EVENT: "eflow:workflows-changed",
+    fetchActiveEntityStates: jest.fn(async () => ({})),
+    fetchEntityApprovalJourney: jest.fn(async () => null),
+    advanceWorkflowToken: jest.fn(),
+    resubmitWorkflowInstance: jest.fn(),
+  }),
+);
 
 let mockActor = "reviewer";
 let mockCurrent: Task;
@@ -84,7 +100,7 @@ const pending = {
 } as ReviewSubmission;
 
 beforeEach(() => {
-  jest.resetAllMocks();
+  jest.clearAllMocks();
   jest
     .spyOn(AppState, "addEventListener")
     .mockReturnValue({ remove: jest.fn() });
@@ -93,6 +109,8 @@ beforeEach(() => {
   jest.mocked(fetchTaskSubmissions).mockResolvedValue([pending]);
   jest.mocked(fetchSubmissionAttachments).mockResolvedValue([]);
   jest.mocked(fetchTaskCashBlockers).mockResolvedValue([]);
+  jest.mocked(fetchActiveEntityStates).mockResolvedValue({});
+  jest.mocked(fetchEntityApprovalJourney).mockResolvedValue(null);
   jest.mocked(confirmAction).mockResolvedValue(true);
 });
 
@@ -234,4 +252,147 @@ test("keeps clearance blocker notice rendered while background finance recheck r
   await act(async () => {
     resolveClearance([openBlocker]);
   });
+});
+
+test("uses dynamic WorkflowActionBar and ApprovalStageBadgeButton when task_submission token canAct", async () => {
+  const onSaved = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  jest.mocked(fetchActiveEntityStates).mockResolvedValue({
+    root: {
+      instanceId: "inst-task-1",
+      workflowKey: "task_review_flow",
+      workflowName: "Task Output Review",
+      instanceStatus: "in_progress",
+      tokenId: "tok-stage-1",
+      nodeId: "n-1",
+      nodeLabel: "Project Lead Review",
+      targetRoleKey: "project_lead",
+      targetRoleLabel: "Project Lead",
+      approvalPolicy: "any_one",
+      approvalsRecorded: 0,
+      approvalsRequired: 1,
+      dueAt: "2026-11-20T02:00:00Z",
+      canAct: true,
+      canReturn: true,
+      canReject: false,
+      currentStepIndex: 1,
+      totalSteps: 2,
+      completedSteps: 0,
+      currentAssignees: ["Custom Approver"],
+      nextNodeLabel: "Office Head Seal",
+      nextRoleLabel: "Office Head",
+      nextAssignees: ["Marco Reyes"],
+    },
+  });
+  jest.mocked(advanceWorkflowToken).mockResolvedValue({
+    instanceId: "inst-task-1",
+    status: "in_progress",
+  });
+
+  await render(
+    <ToastProvider>
+      <TaskReviewPanel
+        task={{ ...task, title: "Drainage Inspection" }}
+        initialSubmissionId="v1"
+        onSaved={onSaved}
+        readOnly={false}
+      />
+    </ToastProvider>,
+  );
+
+  expect(await screen.findByText("Project Lead Review")).toBeOnTheScreen();
+  expect(screen.getByText("Stage 1/2 · Project Lead Review")).toBeOnTheScreen();
+  expect(screen.getByText("Due 11/20/2026, 10:00 AM")).toBeOnTheScreen();
+
+  await fireEvent.press(screen.getByRole("button", { name: "Approve" }));
+
+  await waitFor(() =>
+    expect(advanceWorkflowToken).toHaveBeenCalledWith(
+      "tok-stage-1",
+      "approve",
+      "",
+    ),
+  );
+  expect(verifyTask).not.toHaveBeenCalled();
+  expect(
+    await screen.findByText("Stage approved — forwarded to next approver."),
+  ).toBeOnTheScreen();
+  expect(onSaved).toHaveBeenCalledTimes(1);
+});
+
+test("shows read-only waiting status when task_submission workflow is awaiting another stage", async () => {
+  jest.mocked(fetchActiveEntityStates).mockResolvedValue({
+    root: {
+      instanceId: "inst-task-2",
+      workflowKey: "task_review_flow",
+      workflowName: "Task Output Review",
+      instanceStatus: "in_progress",
+      tokenId: null,
+      nodeId: "n-2",
+      nodeLabel: "Office Head Seal",
+      targetRoleKey: "head",
+      targetRoleLabel: "Office Head",
+      approvalPolicy: "any_one",
+      approvalsRecorded: 0,
+      approvalsRequired: 1,
+      dueAt: null,
+      canAct: false,
+      canReturn: false,
+      canReject: false,
+      currentStepIndex: 2,
+      totalSteps: 2,
+      completedSteps: 1,
+      currentAssignees: ["Marco Reyes"],
+      nextNodeLabel: null,
+      nextRoleLabel: null,
+      nextAssignees: [],
+    },
+  });
+
+  await render(
+    <TaskReviewPanel
+      task={task}
+      initialSubmissionId="v1"
+      onSaved={async () => {}}
+      readOnly={false}
+    />,
+  );
+
+  expect(await screen.findByText("Approval in progress")).toBeOnTheScreen();
+  expect(
+    screen.getByText(/Currently awaiting Office Head Seal \(Marco Reyes\)/),
+  ).toBeOnTheScreen();
+  expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Approve work" })).toBeNull();
+});
+
+test("legacy verifyTask confirms multi-stage Stage-1 handoff without false failure when reviewer_id advances", async () => {
+  const onSaved = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  jest.mocked(verifyTask).mockImplementationOnce(async () => {
+    // Stage 1 succeeds: submission stays 'pending' while reviewerId advances to Stage-2 Head.
+    mockCurrent = { ...task, status: "for_review", reviewerId: "head-stage-2" };
+  });
+
+  await render(
+    <ToastProvider>
+      <TaskReviewPanel
+        task={task}
+        initialSubmissionId="v1"
+        onSaved={onSaved}
+        readOnly={false}
+      />
+    </ToastProvider>,
+  );
+
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Approve work" })).toBeEnabled(),
+  );
+  await fireEvent.press(screen.getByRole("button", { name: "Approve work" }));
+
+  expect(
+    await screen.findByText("Stage approved — forwarded to next approver."),
+  ).toBeOnTheScreen();
+  expect(
+    screen.queryByText(/The selected decision could not be confirmed/),
+  ).toBeNull();
+  expect(onSaved).toHaveBeenCalledTimes(1);
 });

@@ -38,6 +38,12 @@ edit("app/features/workspaces/navigation.ts", (s) =>
     "from '../navigation/presentationTypes.native'",
   ),
 );
+edit("app/features/budget/budgetViews.ts", (s) =>
+  s.replace("from '../navigation'", "from '../navigation/queryContext'"),
+);
+edit("app/features/reviews/reviewView.ts", (s) =>
+  s.replace("from '../navigation'", "from '../navigation/queryContext'"),
+);
 // A headless service must not pull the web organization editor into Metro.
 // Resolve the exact same operation directly; its API and implementation stay intact.
 edit(
@@ -46,6 +52,30 @@ edit(
     s.replace(
       'from "../../organization"',
       'from "../../organization/services/leadershipService"',
+    ),
+);
+// Strip DOM-only blocker components re-exported through workspace barrel while
+// preserving pure normalization helpers and type exports.
+edit("app/components/ui/workspace/index.ts", (s) =>
+  s.replace(
+    /^\s*(?:ActionBlockerGroup|ActionBlockerStopButton|ActionBlockersModal),\r?\n/gm,
+    "",
+  ),
+);
+// Workflow canvas auto-layout uses @dagrejs/dagre (Web Admin Builder only).
+// Preserve all headless validation and simulation logic without pulling dagre into native.
+edit("app/features/workflows/engine/graphValidator.ts", (s) =>
+  s
+    .replace(/^import dagre from "@dagrejs\/dagre";\r?\n/m, "")
+    .replace(
+      /export function autoLayoutWorkflowNodes\([\s\S]*?\n\}\r?\n(?=\r?\n\/\*\* Dry-run route simulator)/,
+      `export function autoLayoutWorkflowNodes(
+  nodes: readonly WorkflowNodeRecord[],
+  _edges: readonly WorkflowEdgeRecord[],
+  _direction: WorkflowLayoutDirection,
+): WorkflowNodeRecord[] {
+  return nodes.map((node) => ({ ...node }));
+}\n`,
     ),
 );
 function edit(rel, change) {

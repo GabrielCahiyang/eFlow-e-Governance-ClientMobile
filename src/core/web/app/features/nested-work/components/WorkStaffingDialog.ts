@@ -1,4 +1,6 @@
 // Type declarations extracted from the web presentation module.
+import type {OverloadOverrideState} from '../../workload';
+import type {ProposedAssignmentRole} from '../../workload';
 
 import type { WorkCapabilityContext, WorkRequest, WorkTreeSnapshot, WorkTreeController } from '../types';
 /** Narrow compatibility input for historical standalone callers.
@@ -20,6 +22,7 @@ export interface WorkStaffingDialogProps {
     executionBlocked?: boolean;
     contributorsOnly?: boolean;
     preselectedLeadId?: string;
+    projectLeadId?: string | null;
     onClose: () => void;
     onChanged: (receipt: WorkTreeSnapshot) => void | Promise<void>;
 }

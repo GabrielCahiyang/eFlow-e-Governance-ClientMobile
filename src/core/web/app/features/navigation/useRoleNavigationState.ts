@@ -2,15 +2,28 @@ import {nativeWindow as __nativeWindow} from '../../../../../platform/webRuntime
 import { isNavigationLocked } from "../../shared/navigationLock";
 import { hasDirtyNavigation, requestNavigation } from '../../shared/navigationGuard';
 import { NAVIGATION_LOCATION_EVENT, replaceNavigationHistory } from '../../shared/navigationHistory';
+import { isAdminRole } from "../../shared/roles";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { resolveSupportPage, resolveSupportSubTab } from "./administrativePages";
 import { getDefaultSection } from "./roleNavigation";
 import { claimNavigationIdentity, isForeignNavigationActor } from '../../shared/navigationIdentity';
-import { readNavigationLocation, type NavigationLocation, writeNavigationLocation, } from "./navigationUrl";
+import { getNavigationSectionFromPath, readNavigationLocation, type NavigationLocation, writeNavigationLocation, } from "./navigationUrl";
 export function useRoleNavigationState(role: string, getInitialPage: (section: string) => string | undefined, actorId?: string) {
     const readLocation = () => {
         const differentActor = actorId && typeof __nativeWindow !== 'undefined' && isForeignNavigationActor(actorId, role);
         const section = getDefaultSection(role);
-        return differentActor ? { section, page: getInitialPage(section) } : readNavigationLocation(role, getInitialPage);
+        if (differentActor)
+            return { section, page: getInitialPage(section) };
+        if (typeof __nativeWindow !== "undefined" && !isAdminRole(role) && section !== "unavailable") {
+            const pathSection = getNavigationSectionFromPath(__nativeWindow.location.pathname);
+            if (pathSection === "accounting_budgets") {
+                return {
+                    section: "accounting_budgets",
+                    page: getInitialPage("accounting_budgets") || "Office Budget Ledgers",
+                };
+            }
+        }
+        return readNavigationLocation(role, getInitialPage);
     };
     const [activeSection, setActiveSection] = useState(() => {
         if (typeof __nativeWindow === "undefined")
@@ -37,10 +50,16 @@ export function useRoleNavigationState(role: string, getInitialPage: (section: s
             if (actorId)
                 claimNavigationIdentity(actorId, role);
             const next = readLocation();
+            const currentUrlPage = new URLSearchParams(__nativeWindow.location.search).get("page") || undefined;
+            const preservedPage = currentUrlPage &&
+                resolveSupportPage(next.section, currentUrlPage) === next.page &&
+                resolveSupportSubTab(next.section, currentUrlPage)
+                ? currentUrlPage
+                : next.page;
             currentLocation.current = next;
             setActiveSection(next.section);
             setActivePage(next.page);
-            writeNavigationLocation(next.section, next.page, "replace");
+            writeNavigationLocation(next.section, preservedPage, "replace");
             currentHref = __nativeWindow.location.href;
             currentIndex = __nativeWindow.history.state?.eflowIndex ?? 0;
         };

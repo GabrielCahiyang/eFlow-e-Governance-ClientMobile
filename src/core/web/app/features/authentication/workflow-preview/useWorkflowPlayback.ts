@@ -1,45 +1,48 @@
 import {nativeWindow as __nativeWindow,nativeDocument as __nativeDocument} from '../../../../../../platform/webRuntime';
 import { useEffect, useState } from "react";
-export const WORKFLOW_STEP_DURATION = 9000;
-export function useWorkflowPlayback(stepCount: number, readyToAdvance?: (index: number) => boolean) {
-    const [stepIndex, setStepIndex] = useState(0);
-    const [isPlaying, setPlaying] = useState(false);
-    const lastIndex = Math.max(0, stepCount - 1);
+export const SCENE_SECONDS = 12;
+const MAX_NARRATION_WAIT = 8;
+export function useWorkflowPlayback(sceneCount: number, readyToAdvance: (index: number) => boolean, screenReady?: (index: number) => boolean) {
+    const duration = sceneCount * SCENE_SECONDS;
+    const [elapsed, setElapsed] = useState(0);
+    const [playing, setPlaying] = useState(true);
+    const stepIndex = Math.min(sceneCount - 1, Math.floor(elapsed / SCENE_SECONDS));
+    const ended = elapsed === duration;
+    const isPlaying = playing && !ended;
     useEffect(() => {
-        if (!isPlaying)
+        if (!isPlaying || screenReady && !screenReady(stepIndex))
             return;
         let timer: number;
-        const advanceWhenReady = () => {
-            // Let the shared walkthrough voice finish before autoplay leaves this screen.
-            if (readyToAdvance && !readyToAdvance(stepIndex)) {
-                timer = __nativeWindow.setTimeout(advanceWhenReady, 250);
+        let waited = 0;
+        const advance = () => {
+            const sceneEnds = (elapsed + 1) % SCENE_SECONDS === 0;
+            if (sceneEnds && !readyToAdvance(stepIndex) && waited++ < MAX_NARRATION_WAIT) {
+                timer = __nativeWindow.setTimeout(advance, 1000);
                 return;
             }
-            if (stepIndex >= lastIndex - 1)
-                setPlaying(false);
-            setStepIndex((current) => Math.min(lastIndex, current + 1));
+            setElapsed(elapsed + 1);
         };
-        timer = __nativeWindow.setTimeout(advanceWhenReady, WORKFLOW_STEP_DURATION);
+        timer = __nativeWindow.setTimeout(advance, 1000);
         return () => __nativeWindow.clearTimeout(timer);
-    }, [isPlaying, lastIndex, stepIndex, readyToAdvance]);
+    }, [elapsed, isPlaying, readyToAdvance, screenReady, stepIndex]);
     useEffect(() => {
         const pauseWhenHidden = () => { if (__nativeDocument.hidden)
             setPlaying(false); };
         __nativeDocument.addEventListener("visibilitychange", pauseWhenHidden);
         return () => __nativeDocument.removeEventListener("visibilitychange", pauseWhenHidden);
     }, []);
-    const seek = (index: number) => {
-        setPlaying(false);
-        setStepIndex(Math.max(0, Math.min(lastIndex, index)));
-    };
-    const togglePlay = () => {
-        if (isPlaying) {
+    function seek(seconds: number) {
+        if (ended)
             setPlaying(false);
+        setElapsed(Math.max(0, Math.min(duration, seconds)));
+    }
+    function togglePlay() {
+        if (ended) {
+            setElapsed(0);
+            setPlaying(true);
             return;
         }
-        if (stepIndex === lastIndex)
-            setStepIndex(0);
-        setPlaying(true);
-    };
-    return { stepIndex, isPlaying, seek, togglePlay, previous: () => seek(stepIndex - 1), next: () => seek(stepIndex + 1) };
+        setPlaying(!playing);
+    }
+    return { elapsed, duration, stepIndex, isPlaying, ended, seek, togglePlay };
 }

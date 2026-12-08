@@ -272,6 +272,7 @@ export function LiquidationSheet({
           refundReceiptNumber: current.refundNumber,
           refundDate: current.refundDate,
           idempotencyKey: current.key,
+          actor: profile.id,
         });
       } catch (error) {
         if (!intent && isDeterministicRejection(error)) {
@@ -383,6 +384,7 @@ export function LiquidationSheet({
                 label="Receipt date"
                 required
                 value={receipt.receiptDate}
+                max={getPhilippineCalendarDate()}
                 onChange={(v) => change(receipt.id, { receiptDate: v })}
                 disabled={!editable}
               />
@@ -606,6 +608,7 @@ export function LiquidationSheet({
                 label="Cash-return date"
                 required
                 value={refundDate}
+                max={getPhilippineCalendarDate()}
                 onChange={(v) => updateDraft({ refundDate: v })}
                 disabled={!editable}
               />

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import ArrowRight from "lucide-react-native/icons/arrow-right";
 import Coins from "lucide-react-native/icons/coins";
 import Plus from "lucide-react-native/icons/plus";
@@ -28,10 +28,18 @@ import { fetchTaskFundingContext } from "../../../core/web/app/features/budget/s
 import type { Task } from "../../../core/web/app/features/tasks/taskTypes";
 import type { PettyCashRequest } from "../../../core/web/app/features/budget/types";
 import { CashRequestCard } from "./CashRequestCard";
-import { linkedFundingSubitem, taskCashRequests } from "./mobileFinanceScope";
+import {
+  isWorkflowTrackedCashStatus,
+  linkedFundingSubitem,
+  taskCashRequests,
+} from "./mobileFinanceScope";
+import { useWorkflowStates } from "../workflows";
 import { readFocusedSubtaskFunding } from "./focusedSubtaskFunding";
 import { useCashRequestUpdates } from "./useCashRequestUpdates";
 import { SubtaskBudgetDistribution } from "./SubtaskBudgetDistribution";
+import { WorkCashPoolsSection } from "./WorkCashPoolsSection";
+import { resolveCashPools } from "../../../core/web/app/features/budget/selectors/workCashPools";
+import { gtCentavos, sumCentavos } from "../../../core/web/app/shared/currency";
 import { fetchWorkExpenseTotals } from "./workExpenseTotals";
 import { taskTimeline } from "../tasks/taskDates";
 
@@ -62,6 +70,7 @@ export function TaskFundingCard({
   const palette = useTheme();
   const [request, setRequest] = useState(false);
   const [correction, setCorrection] = useState<PettyCashRequest>();
+  const [assignSubtaskId, setAssignSubtaskId] = useState<string | null>(null);
   const funding = useFacts(
     `funding:${profile?.id}:${task.id}:${subtaskId}`,
     async () => {
@@ -103,6 +112,18 @@ export function TaskFundingCard({
   const requests = budget.data
     ? taskCashRequests(budget.data, task.id, subtaskId, recordId)
     : [];
+  const workflowTrackedIds = useMemo(
+    () =>
+      requests
+        .filter((item) => isWorkflowTrackedCashStatus(item.status))
+        .map((item) => item.id),
+    [requests],
+  );
+  const requestWorkflow = useWorkflowStates(
+    "petty_cash_request",
+    workflowTrackedIds,
+    Boolean(budget.data && !budget.error && workflowTrackedIds.length > 0),
+  );
   const linkedSubitem =
     !subtaskId &&
     recordId &&
@@ -113,8 +134,18 @@ export function TaskFundingCard({
       ? linkedFundingSubitem(budget.data, task.id, recordId)
       : undefined;
   const refresh = useCallback(async () => {
-    await Promise.all([funding.refresh(), budget.refresh(), expenses.refresh()]);
-  }, [funding.refresh, budget.refresh, expenses.refresh]);
+    await Promise.all([
+      funding.refresh(),
+      budget.refresh(),
+      expenses.refresh(),
+      requestWorkflow.refresh(),
+    ]);
+  }, [
+    funding.refresh,
+    budget.refresh,
+    expenses.refresh,
+    requestWorkflow.refresh,
+  ]);
   useCashRequestUpdates(
     task.id,
     !!profile,
@@ -125,8 +156,50 @@ export function TaskFundingCard({
   const taskFinished =
     task.status === "completed" || task.status === "cancelled";
   const workFinished = taskFinished || subtaskFinished;
+  const cashPools = useMemo(
+    () =>
+      resolveCashPools(context, {
+        taskId: task.id,
+        requests: budget.data?.requests,
+        releases: budget.data?.releases,
+        currentUserId: profile?.id,
+      }),
+    [context, task.id, budget.data?.requests, budget.data?.releases, profile?.id],
+  );
+  const subtaskAssignedCashTotal = useMemo(
+    () =>
+      subtaskId
+        ? sumCentavos(
+            cashPools.assignments
+              .filter(
+                (item) => item.status === "active" && item.subtaskId === subtaskId,
+              )
+              .map((item) => item.amount),
+          )
+        : 0,
+    [cashPools.assignments, subtaskId],
+  );
+  const hasAssignableCashPool =
+    cashPools.taskCashReleases.some(
+      (pool) => pool.isCurrentHolder && pool.acknowledged,
+    ) || cashPools.officePettyCashReleases.some((pool) => pool.isCurrentHolder);
+  const completionSubmitted = Boolean(
+    cashPools.completionSubmitted ||
+      subtaskFinished ||
+      task.status === "for_review" ||
+      task.status === "completed",
+  );
   const requiresSubtaskBudget = Boolean(
-    subtaskId && context?.funded && context.distribution && !context.cap,
+    subtaskId &&
+      context?.funded &&
+      context.distribution &&
+      !context.cap &&
+      !gtCentavos(subtaskAssignedCashTotal, 0),
+  );
+  const budgetIsDraft = Boolean(
+    !subtaskId &&
+      officeBudget.data?.summary?.status &&
+      officeBudget.data.summary.status !== "locked",
   );
   const locked =
     readOnly ||
@@ -238,12 +311,42 @@ export function TaskFundingCard({
                 actor={profile?.id ?? ""}
                 readOnly={readOnly || !!recordId}
                 taskFinished={taskFinished}
+                cashPools={cashPools}
+                onAssignCash={
+                  !readOnly &&
+                  !recordId &&
+                  !workFinished &&
+                  hasAssignableCashPool
+                    ? (id) => setAssignSubtaskId(id)
+                    : undefined
+                }
                 onSaved={refresh}
               />
             )}
-            {!context.funded && (
+            {!recordId && (
+              <WorkCashPoolsSection
+                actor={profile?.id ?? ""}
+                orgId={context.fundingOrgId || task.orgId || profile?.org_id || ""}
+                taskTitle={task.title || "Task"}
+                subtaskId={subtaskId}
+                context={context}
+                pools={cashPools}
+                readOnly={readOnly}
+                workFinished={workFinished}
+                completionSubmitted={completionSubmitted}
+                externalAssignSubtaskId={assignSubtaskId}
+                onClearExternalAssign={() => setAssignSubtaskId(null)}
+                onChanged={refresh}
+              />
+            )}
+            {!context.funded && !gtCentavos(subtaskAssignedCashTotal, 0) && (
               <Notice tone="warning">
                 This work has no authorized funding yet.
+              </Notice>
+            )}
+            {!recordId && budgetIsDraft && context.funded && (
+              <Notice tone="warning">
+                Cash requests open once the Office Budget is locked on Web.
               </Notice>
             )}
             {!recordId && requiresSubtaskBudget && (
@@ -337,6 +440,8 @@ export function TaskFundingCard({
             key={item.id}
             request={item}
             bundle={budget.data!}
+            workflowState={requestWorkflow.states[item.id] ?? null}
+            workflowLoading={requestWorkflow.loading}
             onSaved={refresh}
             readOnly={locked}
             onCorrect={() => {

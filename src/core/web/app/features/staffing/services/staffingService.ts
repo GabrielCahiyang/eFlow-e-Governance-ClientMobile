@@ -1,7 +1,15 @@
 import { phase2Request } from '../../../shared/phase2Api';
-import { readAiText, requestAiChat, type AiQueueUpdate } from '../../ai';
+import { invokeGeminiEdge, readAiText, requestAiChat, runWithAiProvider, type AiQueueUpdate } from '../../ai';
 import type { StaffingContext, StaffRecommendation } from '../types';
-export const fetchStaffingContext = (taskId: string) => phase2Request<StaffingContext>('staffing/'+encodeURIComponent(taskId)+'/context');
+export const fetchStaffingContext = (taskId: string, autoAssign = false) =>
+  runWithAiProvider({
+    runGemini: () =>
+      invokeGeminiEdge<StaffingContext>('staffing_context', { taskId, autoAssign }),
+    runLocal: () =>
+      phase2Request<StaffingContext>(
+        `staffing/${encodeURIComponent(taskId)}/context${autoAssign ? '?auto_assign=true' : ''}`,
+      ),
+  });
 export function parseStaffRecommendations(text: string, context: StaffingContext): StaffRecommendation[] {
   const payload: unknown = JSON.parse(text);
   if (!payload || typeof payload !== 'object' || !('recommendations' in payload) || !Array.isArray(payload.recommendations)) throw new Error('The AI response was incomplete. Try again.');
@@ -14,7 +22,7 @@ export function parseStaffRecommendations(text: string, context: StaffingContext
     const evidence = Array.isArray(row.evidence) ? row.evidence.filter((e: unknown): e is string=>typeof e==='string' && facts.includes(e)).slice(0,5) : [];
     if (!evidence.length) continue;
     seen.add(person.id);
-    rows.push({userId:person.id,evidence,activeTasks:person.activeTasks,remainingHours:person.remainingHours,unknownEffortTasks:person.unknownEffortTasks});
+    rows.push({userId:person.id,evidence,activeTasks:person.activeTasks});
   }
   if (!rows.length) throw new Error('No recommendations cited confirmed profile facts. Try again after checking professional profiles.');
   return rows.slice(0,5);

@@ -5,6 +5,7 @@ import { fetchWorkTree } from "../../../../core/web/app/features/nested-work/ser
 import { rememberWorkCapabilityContext } from "../../../../core/web/app/features/nested-work/selectors/capabilities";
 import type { WorkTreeSnapshot } from "../../../../core/web/app/features/nested-work/types";
 import { supabase } from "../../../../platform/supabase";
+import { fetchWorkFinancialClearance } from "../../budget";
 
 jest.mock("../../../../core/web/app/features/nested-work/services/workTreeService", () => ({ fetchWorkTree: jest.fn() }));
 jest.mock("../../../../platform/supabase", () => ({ supabase: {
@@ -44,3 +45,68 @@ test.each(["unassigned-task-lead", "assigned-task-lead", "appointed-subtask-lead
     }
   },
 );
+
+test("SubtaskCompletionSheet confirms cleanly when complete_subitem submits into a multi-stage review flow", async () => {
+  const tree = {
+    revision: 1,
+    root: {
+      id: "root",
+      kind: "office",
+      project: "project",
+      office: "office",
+      open: true,
+      lead: "other-lead",
+    },
+    nodes: [
+      {
+        id: "sub",
+        task_id: "root",
+        title: "Reviewed Subtask",
+        status: "in_progress",
+        dependency_ids: [],
+        lead_id: "actor",
+        assigned_to_ids: [],
+        capabilities: { submit: { allowed: true, reason_code: null } },
+      },
+    ],
+  } as unknown as WorkTreeSnapshot;
+  rememberWorkCapabilityContext(tree, "actor");
+  jest.mocked(fetchWorkTree).mockResolvedValue(tree);
+  jest.mocked(supabase.rpc).mockResolvedValueOnce({
+    data: { id: "sub", status: "for_review" },
+    error: null,
+  } as never);
+  jest.mocked(fetchWorkFinancialClearance).mockResolvedValueOnce({
+    version: 1,
+    rootId: "root",
+    nodeId: "sub",
+    workAccepted: false,
+    completionSubmitted: true,
+    cashOutstanding: false,
+    hasFinancialActivity: false,
+    completed: false,
+    canFinalize: false,
+  });
+  const onSaved = jest.fn(async () => {});
+
+  await render(
+    <SubtaskCompletionSheet
+      node={{ id: "sub", title: "Reviewed Subtask" }}
+      actorId="actor"
+      rootId="root"
+      projectId="project"
+      officeId="office"
+      onClose={jest.fn()}
+      onSaved={onSaved}
+    />,
+  );
+
+  const submit = await screen.findByRole("button", { name: "Mark as complete" });
+  await waitFor(() => expect(submit).toBeEnabled());
+  await fireEvent.press(submit);
+
+  await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  expect(
+    screen.queryByText(/Completion could not be verified/),
+  ).toBeNull();
+});

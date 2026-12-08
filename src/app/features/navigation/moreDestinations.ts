@@ -135,23 +135,50 @@ const all: (MoreDestination & {
   },
 ];
 
+export type MoreDestinationOptions = {
+  hasLeadingWork?: boolean;
+  isCustomRole?: boolean;
+};
+
 /**
  * Secondary destinations for the full-page More screen, filtered by native
- * section rules. Showing an entry never grants access; each screen enforces
- * its own server capabilities and workspace checks.
+ * section rules, custom role permissions, and contextual leadership access.
+ * Showing an entry never grants access; each screen enforces its own server
+ * capabilities and workspace checks.
  */
 export function moreDestinations(
   role: string,
   can: (permission: string) => boolean,
   hasOffice: boolean,
+  options?: MoreDestinationOptions,
 ): MoreDestination[] {
+  const hasLeadingWork = Boolean(options?.hasLeadingWork);
+  const isCustomRole = Boolean(options?.isCustomRole);
+  const hasAccountingReleases =
+    (role === "accounting_staff" || isCustomRole) &&
+    can("navigation.accounting_releases");
+
   return all
-    .filter(
-      (item) =>
-        (!item.roles || item.roles.includes(role)) &&
-        (!item.needsOffice || hasOffice) &&
-        canOpenNativeSection(role, item.route.name, can),
-    )
+    .filter((item) => {
+      if (item.needsOffice && !hasOffice) return false;
+
+      if (item.id === "accounting_releases") {
+        if (!hasAccountingReleases) return false;
+      } else if (item.id === "budget") {
+        // Avoid duplicating Office budget & releases when accounting releases is shown.
+        if (hasAccountingReleases) return false;
+        if (role !== "head" && !isCustomRole) return false;
+      } else if (item.id === "reports") {
+        if (role !== "head" && !isCustomRole) return false;
+      } else if (item.id === "reviews") {
+        if (role !== "member") return false;
+        return can("navigation.reviews") || hasLeadingWork;
+      } else if (item.roles && !item.roles.includes(role)) {
+        return false;
+      }
+
+      return canOpenNativeSection(role, item.route.name, can, hasLeadingWork);
+    })
     .map(({ id, label, subtitle, group, Icon, tone, pill, route }) => ({
       id,
       label,

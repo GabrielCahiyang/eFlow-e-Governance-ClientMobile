@@ -3,22 +3,25 @@ import type { Task } from "../../../tasks";
 import type { TeamAttentionItem, TeamWorkflowFacts } from "../../../team-management";
 import type { DepartmentBudgetBundle } from "../../../budget";
 
-export type PermanentProjectView = "tasks" | "board" | "gantt" | "calendar" | "dashboard" | "offices";
+export type PermanentProjectView = "tasks" | "reviews" | "members" | "budget" | "analytics" | "settings";
+
+export type ProjectTool = "reviews" | "activity" | "reports";
 
 export type OptionalProjectView =
-  | "settings"
-  | "members"
+  | "board"
+  | "gantt"
+  | "calendar"
   | "overview"
-  | "timeline"
   | "reports"
   | "proposal_context"
-  | "activity"
-  | "reviews"
-  | "budget";
+  | "activity";
 
 export type ProjectCommandTab =
   | PermanentProjectView
   | OptionalProjectView
+  | "offices"
+  | "timeline"
+  | "dashboard"
   | "delivery"
   | "team"
   | "plan"
@@ -35,7 +38,6 @@ export interface ProjectViewMeta<T extends ProjectCommandTab = OptionalProjectVi
   category: "Project" | "Insights" | "Governance";
   description: string;
   requiresProposal?: boolean;
-  requiresBudget?: boolean;
 }
 
 export interface ProjectCommandMetrics {

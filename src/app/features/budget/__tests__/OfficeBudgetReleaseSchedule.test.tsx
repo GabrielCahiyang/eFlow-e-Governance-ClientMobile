@@ -1,15 +1,7 @@
 import { expect, jest, test } from "@jest/globals";
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react-native";
+import { fireEvent, render, screen } from "@testing-library/react-native";
 import { BudgetReleaseHistory } from "../BudgetReleaseHistory";
-import {
-  confirmOfficeBudgetRelease,
-  fetchBudgetSections,
-} from "../../../../core/web/app/features/budget/services/budgetSectionService";
+import { fetchBudgetSections } from "../../../../core/web/app/features/budget/services/budgetSectionService";
 
 jest.mock("../useOfficeFinanceUpdates", () => ({
   useOfficeFinanceUpdates: jest.fn(),
@@ -27,20 +19,23 @@ jest.mock("../../../../platform/supabase", () => ({
   },
 }));
 jest.mock("../../../../core/web/app/shared/calendarDates", () => ({
+  ...jest.requireActual<
+    typeof import("../../../../core/web/app/shared/calendarDates")
+  >("../../../../core/web/app/shared/calendarDates"),
   getPhilippineCalendarDate: () => "2026-11-13",
 }));
 jest.mock(
   "../../../../core/web/app/features/budget/services/budgetSectionService",
   () => ({
-    confirmOfficeBudgetRelease: jest.fn(),
     fetchBudgetSections: jest.fn(),
   }),
 );
 
-const snapshot = (version: number, canConfirmBudgetReleases: boolean) =>
+const snapshot = (version: number) =>
   ({
+    sectionsAvailable: true,
+    itemizedCashAvailable: true,
     sectionsVersion: version,
-    canConfirmBudgetReleases,
     releaseScheduleAvailable: true,
     sections: [
       {
@@ -52,10 +47,10 @@ const snapshot = (version: number, canConfirmBudgetReleases: boolean) =>
         ],
       },
     ],
-  }) as Awaited<ReturnType<typeof fetchBudgetSections>>;
+  }) as unknown as Awaited<ReturnType<typeof fetchBudgetSections>>;
 
-test("only due releases with a current Accounting grant can be confirmed", async () => {
-  jest.mocked(fetchBudgetSections).mockResolvedValue(snapshot(4, true));
+test("scheduled releases render automatically without legacy manual confirmation buttons", async () => {
+  jest.mocked(fetchBudgetSections).mockResolvedValue(snapshot(4));
   await render(
     <BudgetReleaseHistory
       actor="accountant"
@@ -66,31 +61,17 @@ test("only due releases with a current Accounting grant can be confirmed", async
   );
   expect(await screen.findByText("Release due")).toBeOnTheScreen();
   expect(screen.getByText("Scheduled")).toBeOnTheScreen();
-  const [due] = screen.getAllByRole("button", { name: "Confirm availability" });
   expect(
-    screen.getAllByRole("button", { name: "Confirm availability" }),
-  ).toHaveLength(1);
-  await fireEvent.press(due);
-  await fireEvent.changeText(
-    screen.getByLabelText("Reference or note"),
-    "Budget release reference",
-  );
-  jest.mocked(fetchBudgetSections).mockResolvedValue(snapshot(4, false));
-  const buttons = screen.getAllByRole("button", {
-    name: "Confirm availability",
-  });
-  await fireEvent.press(buttons[buttons.length - 1]);
-  await waitFor(() =>
-    expect(
-      screen.getByText(/no longer available to confirm/),
-    ).toBeOnTheScreen(),
-  );
-  expect(confirmOfficeBudgetRelease).not.toHaveBeenCalled();
+    screen.queryByRole("button", { name: "Confirm availability" }),
+  ).toBeNull();
+  expect(
+    screen.getByText(/each scheduled amount becomes available on its/i),
+  ).toBeOnTheScreen();
 });
 
 test("renders Card v2 badge, Status pills, day filter toggle, and version history", async () => {
   jest.mocked(fetchBudgetSections).mockResolvedValue({
-    ...snapshot(4, false),
+    ...snapshot(4),
     budgetVersions: [
       {
         version: 4,
@@ -101,7 +82,7 @@ test("renders Card v2 badge, Status pills, day filter toggle, and version histor
         accounts: [{ id: "account", name: "Supplies", amount: 50000 }],
       },
     ],
-  } as Awaited<ReturnType<typeof fetchBudgetSections>>);
+  } as unknown as Awaited<ReturnType<typeof fetchBudgetSections>>);
 
   await render(
     <BudgetReleaseHistory

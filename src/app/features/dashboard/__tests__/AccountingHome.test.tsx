@@ -144,8 +144,30 @@ jest.mock("../../budget/officeFinancialSummary", () => ({
   officeBudgetPosition: () => mockOfficeBudgetPosition(),
 }));
 
+let mockPendingWorkflows: any[] = [];
 jest.mock("../../budget/useOfficeFinanceUpdates", () => ({
   useOfficeFinanceUpdates: jest.fn(),
+}));
+jest.mock(
+  "../../../../core/web/app/features/workflows/services/workflowService",
+  () => ({
+    WORKFLOWS_CHANGED_EVENT: "eflow:workflows-changed",
+    fetchMyPendingWorkflowApprovals: async () => mockPendingWorkflows,
+    fetchMySubmittedWorkflowInstances: async () => [],
+  }),
+);
+jest.mock("../../../shared/postgresChannel", () => ({
+  createPostgresChannel: () => ({
+    on() {
+      return this;
+    },
+    subscribe() {
+      return this;
+    },
+  }),
+}));
+jest.mock("../../../../platform/supabase", () => ({
+  supabase: { removeChannel: jest.fn(async () => "ok") },
 }));
 
 test("AccountingHome renders officer hero, action cards, cash & budget position, and outstanding items", async () => {
@@ -350,5 +372,63 @@ test("AccountingHome extends HomeBody flush to the bottom without an awkward sha
   expect(
     StyleSheet.flatten(scroll?.props.contentContainerStyle).paddingBottom,
   ).toBe(0);
+});
+
+test("AccountingHome includes pending project_funding workflow certifications in Actions required", async () => {
+  mockAccountingHomeQueue.mockResolvedValueOnce({
+    counts: [],
+    actions: [],
+    outstanding: [],
+  });
+  mockAssignedFinanceReviews.mockResolvedValueOnce([]);
+  mockPendingWorkflows = [
+    {
+      tokenId: "tok-fund-1",
+      instanceId: "inst-fund-1",
+      blueprintId: "bp-fund",
+      workflowKey: "project_funding_approval",
+      workflowName: "Project Funding Certification",
+      versionId: "v1",
+      versionNumber: 1,
+      entityType: "project_funding",
+      entityId: "proj-fund-7",
+      entityTitle: "Road Concreting FY26",
+      originOfficeId: "accounting-office",
+      officeName: "Engineering Office",
+      requesterId: "head-1",
+      requesterName: "Head Reyes",
+      nodeId: "n-cert",
+      nodeLabel: "Accounting Certification",
+      targetRoleKey: "accounting_staff",
+      targetRoleLabel: "Accounting Staff",
+      approvalPolicy: "any_one",
+      approvalsRecorded: 0,
+      approvalsRequired: 1,
+      contextSnapshot: { amount: 250000 },
+      enteredAt: "2026-11-18T01:00:00Z",
+      dueAt: null,
+      canReturn: true,
+      canReject: false,
+    },
+  ];
+  try {
+    const navigate = jest.fn();
+    const view = await render(<AccountingHome navigate={navigate} />);
+    expect(await view.findByText("Road Concreting FY26")).toBeOnTheScreen();
+    expect(view.getByText("Approval required")).toBeOnTheScreen();
+    expect(view.queryByText("Post settlement")).toBeNull();
+    expect(view.queryAllByText(/^Action required ·/)).toHaveLength(0);
+    expect(
+      view.getByText(/Accounting Certification · Engineering Office/),
+    ).toBeOnTheScreen();
+    await fireEvent.press(view.getByText("Road Concreting FY26"));
+    expect(navigate).toHaveBeenCalledWith({
+      name: "project",
+      id: "proj-fund-7",
+      view: "budget",
+    });
+  } finally {
+    mockPendingWorkflows = [];
+  }
 });
 

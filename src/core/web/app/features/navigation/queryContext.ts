@@ -1,15 +1,15 @@
 export interface NavigationRestore {workspaceId?:string;parameters:Record<string,string>}
-export const navigationDisplayKeys=['workspace','project','view','plans','proposal','proposalView','people','date','q','workScope','recent','fy'] as const;
+export const navigationDisplayKeys=['workspace','project','view','plans','proposal','proposalView','people','date','q','workScope','recent','fy','conversation','chatTask','chatProject'] as const;
 /** Display-route preferences only; never restore an evidence or mutation identity. */
 export function navigationParameters(value:unknown):Record<string,string>{
  if(!value||typeof value!=='object'||Array.isArray(value))return {};
  return Object.fromEntries(navigationDisplayKeys.flatMap(key=>typeof (value as Record<string,unknown>)[key]==='string'?[[key,(value as Record<string,string>)[key]]]:[]));
 }
 
-export const reviewRouteViews = ['tasks', 'workplans', 'governance', 'subtasks', 'budget', 'membership'] as const;
-export const budgetRouteViews = ['overview', 'annual', 'funding', 'approvals', 'releases', 'expenses', 'vouchers', 'journal', 'audit'] as const;
+export const reviewRouteViews = ['tasks', 'clearance', 'workplans', 'governance', 'subtasks', 'budget', 'membership'] as const;
+export const budgetRouteViews = ['overview', 'annual', 'funding', 'approvals', 'releases', 'expenses', 'vouchers', 'journal', 'audit', 'office-petty-cash'] as const;
 // Include existing project parser aliases at this display-preference boundary.
-const projectViews = ['settings', 'tasks', 'board', 'gantt', 'calendar', 'dashboard', 'offices', 'members', 'overview', 'timeline', 'reports', 'proposal_context', 'activity', 'reviews', 'budget', 'plan', 'delivery', 'work', 'people', 'team', 'workload', 'readiness', 'signoff', 'evidence', 'decisions', 'main_table', 'main-table', 'proposal-context'];
+const projectViews = ['settings', 'tasks', 'board', 'gantt', 'calendar', 'dashboard', 'analytics', 'offices', 'members', 'overview', 'timeline', 'reports', 'proposal_context', 'activity', 'reviews', 'budget', 'plan', 'delivery', 'work', 'people', 'team', 'workload', 'readiness', 'signoff', 'evidence', 'decisions', 'main_table', 'main-table', 'proposal-context'];
 export function readRouteFiscalYear(value: string | null | undefined): number | undefined {
   return value && /^\d{4}$/.test(value) && Number(value) >= 2000 && Number(value) <= 2200 ? Number(value) : undefined;
 }
@@ -19,6 +19,11 @@ export function destinationNavigationParameters(section: string, value: unknown,
   const source = navigationParameters(value), result: Record<string, string> = {};
   const copy = (key: string) => { if (source[key]) result[key] = source[key]; };
   copy('workspace');
+  if (section === 'messages') {
+    if (source.conversation) copy('conversation');
+    else if (source.chatTask) copy('chatTask');
+    else copy('chatProject');
+  }
   if (section === 'projects') {
     copy('project');
     if (projectViews.includes(source.view)) copy('view');

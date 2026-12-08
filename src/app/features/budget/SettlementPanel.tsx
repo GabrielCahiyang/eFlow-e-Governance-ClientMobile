@@ -14,13 +14,14 @@ import {
   Field,
   Loading,
   Notice,
-  colors,
+  peso,
 } from "../../components/ui";
 import { useFacts } from "../../shared/useFacts";
 import { useFinancialAction } from "./useFinancialCommand";
 import { PublicMessageError } from "../../shared/userMessages";
 import { FinancialCancelled } from "./financialReceipt";
 import { isAppointedOfficeHead } from "../../../core/web/app/shared/officeAuthority";
+import { hasAccountingExecutionAccess } from "../../shared/roleAccess";
 import { confirmAction } from "../../shared/confirm";
 import { useAuth } from "../authentication";
 import { useAccountActionAccess } from "../../shared/AccountActionAccess";
@@ -48,6 +49,8 @@ import type {
   PettyCashLiquidation,
   PettyCashRequest,
 } from "../../../core/web/app/features/budget/types";
+
+const MAX_REVIEW_NOTE = 2000;
 export function SettlementPanel({
   request,
   liquidation,
@@ -76,9 +79,11 @@ export function SettlementPanel({
   const head =
     isAppointedOfficeHead(profile, organization ? [organization] : []) &&
     profile?.org_id === request.fundingOrgId;
-  const accounting =
-    profile?.role === "accounting_staff" &&
-    can("navigation.accounting_releases");
+  const accounting = hasAccountingExecutionAccess(
+    profile,
+    can,
+    "navigation.accounting_releases",
+  );
   const currentReview = independent.error ? undefined : independent.data;
   const headAction =
     head && pending
@@ -132,8 +137,6 @@ export function SettlementPanel({
         } else if (head && late) {
           await authorizeLateLiquidation(liquidation.id, approve, reason);
         } else {
-          if (approve && liquidation.returnedAmount > 0 && !(await fetchCashReturnClearance(liquidation.id)).approved)
-            throw new PublicMessageError("Accounting must acknowledge the cash received and the Office Head must approve the return before settlement.");
           const current = await getSettlementReview(liquidation.id);
           if (
             !accounting ||
@@ -142,16 +145,35 @@ export function SettlementPanel({
             throw new PublicMessageError(
               "Independent review and current Accounting settlement authority are required.",
             );
+          const hasReturn = liquidation.returnedAmount > 0;
+          let returnRef = liquidation.refundReceiptNumber?.trim() || "";
+          if (approve && hasReturn && !returnRef) {
+            const clearance = await fetchCashReturnClearance(
+              liquidation.id,
+            ).catch(() => undefined);
+            if (clearance?.received || clearance?.approved) {
+              returnRef = clearance.reference?.trim() || "";
+            }
+          }
           if (
             approve &&
             !(await confirmAction(
-              "Settle and post journals?",
-              "Verify receipts and any returned cash. This records the settlement and balanced journal entries.",
-              "Settle and post",
+              hasReturn
+                ? `Confirm you received ${peso(liquidation.returnedAmount)} and settle?`
+                : "Settle and post journals?",
+              hasReturn
+                ? `By confirming, you attest that you physically received ${peso(liquidation.returnedAmount)} in unused cash${returnRef ? ` (Ref: ${returnRef})` : ""}. This credits the cash back, records your verification in the audit trail, and posts balanced journal entries.`
+                : "Verify receipts and post balanced journal entries.",
+              hasReturn ? "Yes, I received the cash — settle" : "Settle and post",
             ))
           )
             throw new FinancialCancelled();
-          await decidePettyCashLiquidation(liquidation.id, approve, reason);
+          await decidePettyCashLiquidation(
+            liquidation.id,
+            approve,
+            reason,
+            approve && hasReturn && returnRef ? returnRef : undefined,
+          );
         }
       },
       "Receipt decision recorded.",
@@ -165,15 +187,19 @@ export function SettlementPanel({
             "Current Head approval and a review note are required.",
           );
         const posts = headAction === "post";
-        if (posts && liquidation.returnedAmount > 0 && !(await fetchCashReturnClearance(liquidation.id)).approved)
-          throw new PublicMessageError("The cash return must be acknowledged and independently approved before settlement.");
+        const hasReturn = liquidation.returnedAmount > 0;
+        const returnRef = liquidation.refundReceiptNumber?.trim() || "";
         if (
           !(await confirmAction(
             posts
-              ? "Approve and post settlement?"
+              ? hasReturn
+                ? `Approve, confirm ${peso(liquidation.returnedAmount)} returned, and post?`
+                : "Approve and post settlement?"
               : "Approve escalated review?",
             posts
-              ? "Verify the receipts and any returned cash before posting."
+              ? hasReturn
+                ? `Verify the receipts and confirm physical receipt of ${peso(liquidation.returnedAmount)} unused cash${returnRef ? ` (Ref: ${returnRef})` : ""} before posting this fallback settlement.`
+                : "Verify the receipts before posting this fallback settlement."
               : "Accounting will still need to post settlement.",
             posts ? "Approve and post" : "Approve review",
           ))
@@ -323,14 +349,39 @@ export function SettlementPanel({
             onChangeText={setReason}
             placeholder="Add your review note or required correction"
             accessibilityHint="Required before requesting review or recording a decision."
+            maxLength={MAX_REVIEW_NOTE}
             multiline
             numberOfLines={4}
             editable={!saving}
             style={{ minHeight: 104 }}
           />
-          <Text style={{ fontSize: 13, color: palette.muted }}>
-            Required before requesting review or recording a decision.
-          </Text>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <Text style={{ fontSize: 13, color: palette.muted, flexShrink: 1 }}>
+              Required before requesting review or recording a decision.
+            </Text>
+            <Text
+              style={{
+                fontSize: 11.5,
+                color:
+                  reason.length / MAX_REVIEW_NOTE >= 1
+                    ? palette.danger
+                    : reason.length / MAX_REVIEW_NOTE >= 0.85
+                      ? palette.warning
+                      : palette.mutedLabel,
+                fontVariant: ["tabular-nums"],
+              }}
+            >
+              {reason.length.toLocaleString()} /{" "}
+              {MAX_REVIEW_NOTE.toLocaleString()}
+            </Text>
+          </View>
           {headAction && (
             <Button
               busy={escalation.busy}
@@ -452,10 +503,10 @@ export function SettlementPanel({
         <ErrorState context="action" error={escalation.error} />
       )}
       {!!escalation.notice && (
-        <Text style={{ color: colors.success }}>{escalation.notice}</Text>
+        <Text style={{ color: palette.success }}>{escalation.notice}</Text>
       )}
       {!!action.notice && (
-        <Text style={{ color: colors.success }}>{action.notice}</Text>
+        <Text style={{ color: palette.success }}>{action.notice}</Text>
       )}
     </Card>
     </>

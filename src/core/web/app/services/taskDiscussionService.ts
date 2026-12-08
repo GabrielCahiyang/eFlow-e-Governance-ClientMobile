@@ -12,6 +12,7 @@ import { attachmentError } from '../shared/fileValidation';
 import { supabase } from '../../lib/supabase';
 import { recordAudit } from './auditService';
 import { createNotification } from './notificationService';
+import { subscribeWorkChanges } from '../shared/workChanges';
 // ══════════════════════ Comments ══════════════════════════════════
 export interface TaskComment {
     id: string;
@@ -106,16 +107,18 @@ export async function postComment(taskId: string, body: string, author: {
         .single();
     if (error)
         throw error;
-    // Notify other participants (assignee + creator) — deep-linked to the task.
+    // Notify other participants (assignee + reviewer + creator) — deep-linked to the task.
     const { data: task } = await supabase
         .from('tasks')
-        .select('title, assigned_to, created_by')
+        .select('title, assigned_to, created_by, reviewer_id, linked_project_id')
         .eq('id', taskId)
         .maybeSingle();
     if (task) {
         const recipients = new Set<string>();
         if (task.assigned_to && task.assigned_to !== author.id)
             recipients.add(task.assigned_to as string);
+        if (task.reviewer_id && task.reviewer_id !== author.id)
+            recipients.add(task.reviewer_id as string);
         if (task.created_by && task.created_by !== author.id)
             recipients.add(task.created_by as string);
         await Promise.all(Array.from(recipients).map((uid) => createNotification(uid, {
@@ -124,6 +127,7 @@ export async function postComment(taskId: string, body: string, author: {
             message: `${author.name} commented on "${task.title || 'a task'}".`,
             taskId,
             taskTitle: (task.title as string) || '',
+            projectId: (task.linked_project_id as string) || undefined,
             actorId: author.id,
             actorName: author.name,
         })));
@@ -214,32 +218,48 @@ export async function fetchProgressUpdatesStrict(taskId: string): Promise<Progre
     return (data || []).map(rowToProgress);
 }
 export function subscribeToProgressUpdates(taskId: string, callback: (p: ProgressUpdate[]) => void, onError?: (message: string) => void): () => void {
-    let active = true, sequence = 0;
+    let active = true, loading = false, queued = false;
     const load = async () => {
-        const current = ++sequence;
+        if (!active)
+            return;
+        if (loading) {
+            queued = true;
+            return;
+        }
+        loading = true;
         try {
             const updates = await fetchProgressUpdatesStrict(taskId);
-            if (active && current === sequence)
+            if (active)
                 callback(updates);
         }
         catch (reason) {
-            if (active && current === sequence) {
-                if (onError)
-                    onError(reason instanceof Error ? reason.message : 'Could not load progress.');
-                else
-                    callback([]);
+            if (active)
+                onError?.(reason instanceof Error ? reason.message : 'Could not load progress.');
+        }
+        finally {
+            loading = false;
+            if (active && queued) {
+                queued = false;
+                void load();
             }
         }
     };
-    load();
-    const channelId = `progress-${taskId}-${Math.random().toString(36).slice(2)}`;
-    const channel = supabase
-        .channel(channelId)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'task_progress_updates', filter: `task_id=eq.${taskId}` }, () => load())
-        .subscribe(status => { if (status === 'SUBSCRIBED')
-        void load(); });
+    void load();
+    // Progress history is not published. Task-row changes invalidate the strict
+    // read; confirmed local events and foreground polling cover missed delivery.
+    const unsubscribe = subscribeWorkChanges(() => { void load(); }, taskId);
+    const refreshWhenVisible = () => { if (__nativeDocument.visibilityState === 'visible')
+        void load(); };
+    const timer = __nativeWindow.setInterval(refreshWhenVisible, 15000);
     __nativeWindow.addEventListener('focus', load);
-    return () => { active = false; ++sequence; __nativeWindow.removeEventListener('focus', load); supabase.removeChannel(channel); };
+    __nativeDocument.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+        active = false;
+        __nativeWindow.clearInterval(timer);
+        __nativeWindow.removeEventListener('focus', load);
+        __nativeDocument.removeEventListener('visibilitychange', refreshWhenVisible);
+        unsubscribe();
+    };
 }
 export const BLOCKER_CATEGORIES = [
     'None',
@@ -318,23 +338,32 @@ export async function submitProgressUpdate(input: ProgressUpdateInput): Promise<
         }
         throw new Error(error.message);
     }
-    // Notify reviewer/creator when a blocker is raised.
+    __nativeWindow.dispatchEvent(new CustomEvent('eflow:work-updated', { detail: { taskId: input.taskId } }));
+    // Notify reviewer, creator, and assignee (excluding author) when a blocker is raised.
     if (hasBlocker) {
         const { data: task } = await supabase
             .from('tasks')
-            .select('title, created_by')
+            .select('title, created_by, reviewer_id, assigned_to, linked_project_id')
             .eq('id', input.taskId)
             .maybeSingle();
-        if (task?.created_by && task.created_by !== input.author.id) {
-            await createNotification(task.created_by as string, {
+        if (task) {
+            const recipients = new Set<string>();
+            if (task.reviewer_id && task.reviewer_id !== input.author.id)
+                recipients.add(task.reviewer_id as string);
+            if (task.created_by && task.created_by !== input.author.id)
+                recipients.add(task.created_by as string);
+            if (task.assigned_to && task.assigned_to !== input.author.id)
+                recipients.add(task.assigned_to as string);
+            await Promise.all(Array.from(recipients).map((uid) => createNotification(uid, {
                 type: 'status_change',
                 title: 'Blocker raised',
                 message: `${input.author.name} reported a blocker on "${task.title || 'a task'}": ${input.blocker}`,
                 taskId: input.taskId,
                 taskTitle: (task.title as string) || '',
+                projectId: (task.linked_project_id as string) || undefined,
                 actorId: input.author.id,
                 actorName: input.author.name,
-            });
+            })));
         }
     }
 }

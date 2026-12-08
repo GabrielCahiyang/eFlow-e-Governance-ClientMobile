@@ -1,5 +1,6 @@
 // Type declarations extracted from the web presentation module.
 
+
 type GanttBar = {
     id: string;
     project: string;

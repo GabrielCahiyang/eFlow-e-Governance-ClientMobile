@@ -1,9 +1,11 @@
 import {nativeWindow as __nativeWindow} from '../../../../platform/webRuntime';
 import { useState, useEffect, useCallback, useRef } from "react";
-import { validateLoginFields, signInWithAccountProtection } from "../../app/features/authentication";
+import { getLoginPortal, validateLoginFields, signInWithAccountProtection } from "../../app/features/authentication";
 import { useAuth } from "../../app/contexts/AuthContext";
-import { SESSION_NOTICE_KEY } from "../../app/features/session-security/constants";
-import { clearAllSessionActivity } from "../../app/features/session-security/services/sessionActivityStorage";
+import { clearLogoutNotice } from "../../app/features/session-security/services/logoutNotice";
+import { clearBrowserSessionActivity } from "../../app/features/session-security/services/sessionActivityStorage";
+import { probeConnectivity } from "../../app/shared/networkConnectivity";
+import { isServerUnavailableError, SERVER_UNAVAILABLE_MESSAGE } from "../../app/shared/userFacingError";
 export type LoginFormState = "idle" | "validating" | "submitting" | "invalid_credentials" | "account_locked" | "network_offline" | "server_error" | "success";
 interface FieldErrors {
     email?: string;
@@ -110,15 +112,15 @@ export function useLoginForm(): UseLoginFormReturn {
         submittingRef.current = true;
         try {
             if (typeof __nativeWindow.localStorage !== "undefined") {
-                clearAllSessionActivity(__nativeWindow.localStorage);
-                __nativeWindow.localStorage.removeItem(SESSION_NOTICE_KEY);
+                clearBrowserSessionActivity();
+                clearLogoutNotice();
             }
             // Execute Supabase Auth call (and sync via AuthContext if available)
             if (authContext && typeof authContext.login === "function") {
                 await authContext.login(trimmedEmail, password);
             }
             else {
-                await signInWithAccountProtection(trimmedEmail, password);
+                await signInWithAccountProtection(trimmedEmail, password, getLoginPortal());
             }
             setState("success");
         }
@@ -138,9 +140,20 @@ export function useLoginForm(): UseLoginFormReturn {
                 setShakeField("password");
                 setTimeout(() => setShakeField(null), 350);
             }
+            else if (isServerUnavailableError(err)) {
+                setState("server_error");
+                setErrorMessage(SERVER_UNAVAILABLE_MESSAGE);
+            }
             else if (msg.includes("network") || msg.includes("Failed to fetch")) {
-                setState("network_offline");
-                setErrorMessage("Network error: Unable to contact authentication servers.");
+                const connectivity = await probeConnectivity().catch(() => "offline" as const);
+                if (connectivity === "server_down") {
+                    setState("server_error");
+                    setErrorMessage(SERVER_UNAVAILABLE_MESSAGE);
+                }
+                else {
+                    setState("network_offline");
+                    setErrorMessage("Network error: Unable to contact authentication servers.");
+                }
             }
             else {
                 setState("server_error");
@@ -164,14 +177,14 @@ export function useLoginForm(): UseLoginFormReturn {
         setFieldErrors({});
         try {
             if (typeof __nativeWindow.localStorage !== "undefined") {
-                clearAllSessionActivity(__nativeWindow.localStorage);
-                __nativeWindow.localStorage.removeItem(SESSION_NOTICE_KEY);
+                clearBrowserSessionActivity();
+                clearLogoutNotice();
             }
             if (authContext && typeof authContext.login === "function") {
                 await authContext.login(loginEmail, loginPass);
             }
             else {
-                await signInWithAccountProtection(loginEmail, loginPass);
+                await signInWithAccountProtection(loginEmail, loginPass, getLoginPortal());
             }
             setState("success");
         }

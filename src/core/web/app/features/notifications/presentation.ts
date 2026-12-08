@@ -16,6 +16,8 @@ type DetailSource = Pick<
 export function getNotificationDetail(
   notification: DetailSource,
 ): NotificationDetail | null {
+  // Security notifications store the incident id in `reason`; it is not user-facing text.
+  if (notification.type === "security_new_sign_in" || notification.type === "security_alert") return null;
   const text = notification.reason?.trim();
   if (!text) return null;
 
@@ -26,6 +28,8 @@ export function getNotificationDetail(
     return { label: "Reviewer feedback", text, tone: "danger" };
   }
 
+  if (title.includes("accepted")) return { label: "Review note", text, tone: "success" };
+
   if (title.includes("approved") || (notification.type === "completed" && destination === "completed")) {
     return { label: "Approval note", text, tone: "success" };
   }
@@ -33,6 +37,8 @@ export function getNotificationDetail(
   if (title.includes("evidence ready for review")) {
     return { label: "Submission note", text, tone: "info" };
   }
+
+  if (title.includes("review is needed")) return { label: "Submission note", text, tone: "info" };
 
   if (title.includes("ready for review") || destination === "for_review") {
     return { label: "Completion note", text, tone: "info" };

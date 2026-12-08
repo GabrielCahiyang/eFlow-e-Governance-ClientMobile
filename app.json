@@ -50,7 +50,15 @@
       ],
       "./plugins/withWindowsCmake",
       "@config-plugins/react-native-webrtc",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "sounds": [
+            "./assets/sounds/eflow-bell-normal.wav",
+            "./assets/sounds/eflow-bell-urgent.wav"
+          ]
+        }
+      ],
       "./plugins/withNativeReleaseRules",
       "./plugins/withLocalGatewayQa"
     ]

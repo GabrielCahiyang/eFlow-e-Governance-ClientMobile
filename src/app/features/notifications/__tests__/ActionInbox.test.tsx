@@ -18,6 +18,45 @@ import type { Task } from "../../../../core/web/app/features/tasks/taskTypes";
 import type { SectionListProps } from "react-native";
 import { fetchAssignedSubtaskReviews } from "../../tasks/assignedSubtaskReviews";
 import { fetchWorkTree } from "../../../../core/web/app/features/nested-work/services/workTreeService";
+import {
+  fetchMyPendingWorkflowApprovals,
+  fetchMySubmittedWorkflowInstances,
+} from "../../../../core/web/app/features/workflows/services/workflowService";
+import {
+  listPendingProjectApprovals,
+  listPendingProjectCompletionReviews,
+} from "../../../../core/web/app/features/projects/services/projectLifecycleService";
+import { fetchPendingProjectFundingCertifications } from "../../budget/projectFundingCertificationService";
+import type { PendingWorkflowApproval } from "../../../../core/web/app/features/workflows/types";
+
+jest.mock(
+  "../../../../core/web/app/features/workflows/services/workflowService",
+  () => ({
+    WORKFLOWS_CHANGED_EVENT: "eflow:workflows-changed",
+    fetchActiveEntityStates: jest.fn(async () => ({})),
+    fetchMyPendingWorkflowApprovals: jest.fn(async () => []),
+    fetchMySubmittedWorkflowInstances: jest.fn(async () => []),
+    fetchEntityApprovalJourney: jest.fn(async () => null),
+    advanceWorkflowToken: jest.fn(),
+    resubmitWorkflowInstance: jest.fn(),
+  }),
+);
+jest.mock(
+  "../../../../core/web/app/features/projects/services/projectLifecycleService",
+  () => ({
+    listPendingProjectApprovals: jest.fn(async () => []),
+    listPendingProjectCompletionReviews: jest.fn(async () => []),
+    decideNonHeadProjectApproval: jest.fn(async () => ({
+      projectId: "proj-1",
+      status: "planning",
+      projectApprovalStatus: "approved",
+    })),
+  }),
+);
+jest.mock("../../budget/projectFundingCertificationService", () => ({
+  fetchPendingProjectFundingCertifications: jest.fn(async () => []),
+  decideLegacyProjectFundingCertification: jest.fn(async () => {}),
+}));
 
 jest.mock("../../tasks/assignedSubtaskReviews", () => ({
   ...jest.requireActual<typeof import("../../tasks/assignedSubtaskReviews")>("../../tasks/assignedSubtaskReviews"),
@@ -42,8 +81,12 @@ jest.mock("../../../components/ui/FolderRefresh", () => {
   };
 });
 
+let mockProfile: { id: string; role: string; org_id?: string } = {
+  id: "actor",
+  role: "member",
+};
 jest.mock("../../authentication", () => ({
-  useAuth: () => ({ profile: { id: "actor", role: "member" } }),
+  useAuth: () => ({ profile: mockProfile }),
 }));
 jest.mock("../../tasks", () => ({
   useTaskFacts: () => ({ ...mockEmpty, data: mockTasks }),
@@ -652,4 +695,325 @@ test("empty updates and reviews views render caught-up states without refresh bu
   await render(<ActionInbox navigate={jest.fn()} initialView="decisions" />);
   expect(await screen.findByText("You're all caught up")).toBeOnTheScreen();
   expect(screen.queryByRole("button", { name: "Refresh reviews" })).toBeNull();
+});
+
+test("Reviews merges dynamic pending workflow approvals, deduplicates existing tasks, and opens GeneralWorkflowReviewSheet for general_request", async () => {
+  const pendingItems: PendingWorkflowApproval[] = [
+    {
+      tokenId: "tok-task-1",
+      instanceId: "inst-task-1",
+      blueprintId: "bp-task",
+      workflowKey: "task_review_flow",
+      workflowName: "Task Review Flow",
+      versionId: "v1",
+      versionNumber: 1,
+      entityType: "task_submission",
+      entityId: "task-custom-role",
+      entityTitle: "Custom Role Task Audit",
+      originOfficeId: "office-1",
+      officeName: "Engineering Office",
+      requesterId: "submitter-1",
+      requesterName: "Ana Santos",
+      nodeId: "n1",
+      nodeLabel: "QA Engineer Check",
+      targetRoleKey: "qa_engineer",
+      targetRoleLabel: "QA Engineer",
+      approvalPolicy: "any_one",
+      approvalsRecorded: 0,
+      approvalsRequired: 1,
+      contextSnapshot: { project_id: "proj-42" },
+      enteredAt: "2026-11-18T01:00:00Z",
+      dueAt: "2026-11-25T01:00:00Z",
+      canReturn: true,
+      canReject: false,
+    },
+    {
+      tokenId: "tok-gen-9",
+      instanceId: "inst-gen-9",
+      blueprintId: "bp-gen",
+      workflowKey: "equipment_pass",
+      workflowName: "Equipment Pass",
+      versionId: "v2",
+      versionNumber: 2,
+      entityType: "general_request",
+      entityId: "gen-9",
+      entityTitle: "Survey Drone Gate Pass",
+      originOfficeId: "office-1",
+      officeName: "Engineering Office",
+      requesterId: "submitter-2",
+      requesterName: "Marco Reyes",
+      nodeId: "n2",
+      nodeLabel: "Property Custodian",
+      targetRoleKey: "custodian",
+      targetRoleLabel: "Property Custodian",
+      approvalPolicy: "all_in_scope",
+      approvalsRecorded: 1,
+      approvalsRequired: 2,
+      contextSnapshot: { amount: 4500 },
+      enteredAt: "2026-11-18T02:00:00Z",
+      dueAt: null,
+      canReturn: true,
+      canReject: true,
+    },
+  ];
+  jest.mocked(getAssignedIndependentReviews).mockResolvedValue([]);
+  jest.mocked(fetchAssignedSubtaskReviews).mockResolvedValueOnce([]);
+  jest
+    .mocked(fetchMyPendingWorkflowApprovals)
+    .mockResolvedValue(pendingItems);
+  jest.mocked(fetchMySubmittedWorkflowInstances).mockResolvedValue([]);
+
+  const navigate = jest.fn();
+  await render(<ActionInbox navigate={navigate} initialView="decisions" />);
+
+  expect(await screen.findByText("Custom Role Task Audit")).toBeOnTheScreen();
+  expect(screen.getByText("QA Engineer Check")).toBeOnTheScreen();
+  expect(screen.getByText("Survey Drone Gate Pass")).toBeOnTheScreen();
+  expect(screen.getByText("1/2 approved")).toBeOnTheScreen();
+
+  // Tapping the custom-role task approval deep-links directly to task review
+  await fireEvent.press(
+    screen.getByRole("button", { name: "Custom Role Task Audit" }),
+  );
+  expect(navigate).toHaveBeenCalledWith({
+    name: "task",
+    id: "task-custom-role",
+    projectId: "proj-42",
+    view: "review",
+  });
+
+  // Filtering to Requests narrows cleanly to general_request items
+  await fireEvent.press(
+    screen.getByRole("button", { name: "Requests reviews" }),
+  );
+  expect(screen.queryByText("Custom Role Task Audit")).toBeNull();
+  expect(screen.getByText("Survey Drone Gate Pass")).toBeOnTheScreen();
+
+  // Tapping general_request opens GeneralWorkflowReviewSheet inline
+  await fireEvent.press(
+    screen.getByRole("button", { name: "Survey Drone Gate Pass" }),
+  );
+  expect(await screen.findByText("Approval details")).toBeOnTheScreen();
+  expect(screen.getByText("Record your decision")).toBeOnTheScreen();
+
+  jest.mocked(fetchMyPendingWorkflowApprovals).mockResolvedValue([]);
+});
+
+test("Reviews renders PendingProjectApprovalsCard and deduplicates matching project_opening workflow tokens", async () => {
+  jest.mocked(getAssignedIndependentReviews).mockResolvedValue([]);
+  jest.mocked(fetchAssignedSubtaskReviews).mockResolvedValueOnce([]);
+  jest.mocked(listPendingProjectApprovals).mockResolvedValueOnce([
+    {
+      projectId: "proj-open-1",
+      title: "Community Water Tank Upgrade",
+      description: "Upgrade barangay reservoir filtration.",
+      scope: "Tank lining and chlorinator install.",
+      orgId: "office-1",
+      officeName: "Engineering Office",
+      startDate: "2026-12-12",
+      targetDate: "2026-12-22",
+      fundingNotRequired: true,
+      requestedBy: "member-2",
+      requestedByName: "Liza Tan",
+      requestedAt: "2026-12-08T01:00:00Z",
+      createdAt: "2026-12-08T01:00:00Z",
+      projectLeadId: "lead-2",
+      projectLeadName: "Engr. Paolo Cruz",
+      taskCount: 2,
+      memberCount: 3,
+      tasksPreview: [],
+    },
+  ]);
+  jest.mocked(fetchMyPendingWorkflowApprovals).mockResolvedValueOnce([
+    {
+      tokenId: "tok-po-dup",
+      instanceId: "inst-po-dup",
+      blueprintId: "bp-po",
+      workflowKey: "project_opening_flow",
+      workflowName: "Project Opening Approval",
+      versionId: "v1",
+      versionNumber: 1,
+      entityType: "project_opening",
+      entityId: "proj-open-1",
+      entityTitle: "Community Water Tank Upgrade",
+      originOfficeId: "office-1",
+      officeName: "Engineering Office",
+      requesterId: "member-2",
+      requesterName: "Liza Tan",
+      nodeId: "n1",
+      nodeLabel: "Head Opening Approval",
+      targetRoleKey: "head",
+      targetRoleLabel: "Office Head",
+      contextSnapshot: {},
+      enteredAt: "2026-12-08T01:00:00Z",
+      dueAt: null,
+      canReturn: true,
+      canReject: true,
+    },
+  ]);
+  jest.mocked(fetchMySubmittedWorkflowInstances).mockResolvedValueOnce([]);
+
+  await render(<ActionInbox navigate={jest.fn()} initialView="decisions" />);
+
+  expect(
+    await screen.findByText("Pending project approvals"),
+  ).toBeOnTheScreen();
+  // Deduplicated: title appears once inside PendingProjectApprovalsCard, not duplicated in ReviewsQueueCard
+  expect(screen.getAllByText("Community Water Tank Upgrade")).toHaveLength(1);
+  expect(
+    screen.getByRole("button", {
+      name: "Approve project Community Water Tank Upgrade",
+    }),
+  ).toBeOnTheScreen();
+  expect(screen.queryByText("You're all caught up")).toBeNull();
+});
+
+test("Reviews renders ProjectFundingCertificationsCard and deduplicates matching project_funding workflow tokens", async () => {
+  jest.mocked(getAssignedIndependentReviews).mockResolvedValue([]);
+  jest.mocked(fetchAssignedSubtaskReviews).mockResolvedValueOnce([]);
+  jest.mocked(listPendingProjectApprovals).mockResolvedValueOnce([]);
+  jest.mocked(fetchPendingProjectFundingCertifications).mockResolvedValueOnce([
+    {
+      id: "fr-cert-1",
+      projectId: "proj-fund-1",
+      projectTitle: "Health Center Cold Chain Expansion",
+      projectScope: "Install solar vaccine refrigerators.",
+      projectStatus: "planning",
+      publicationState: "draft",
+      orgId: "office-1",
+      requestedBy: "head-1",
+      requestedByName: "Head Santos",
+      headApprovedBy: "head-1",
+      headApprovedByName: "Head Santos",
+      headApprovedAt: "2026-12-08T01:00:00Z",
+      reason: "Urgent vaccine cold-storage compliance.",
+      status: "pending_accounting",
+      createdAt: "2026-12-08T01:00:00Z",
+      totalAmount: 120000,
+      lines: [
+        {
+          partitionId: "part-1",
+          sourceName: "Medical Equipment",
+          fiscalYear: 2026,
+          amount: 120000,
+          available: 200000,
+        },
+      ],
+      canEndorse: false,
+      canCertify: true,
+    },
+  ]);
+  jest.mocked(fetchMyPendingWorkflowApprovals).mockResolvedValueOnce([
+    {
+      tokenId: "tok-pf-dup",
+      instanceId: "inst-pf-dup",
+      blueprintId: "bp-pf",
+      workflowKey: "project_funding_flow",
+      workflowName: "Project Funding Approval",
+      versionId: "v1",
+      versionNumber: 1,
+      entityType: "project_funding",
+      entityId: "fr-cert-1",
+      entityTitle: "Health Center Cold Chain Expansion",
+      originOfficeId: "office-1",
+      officeName: "Health Office",
+      requesterId: "head-1",
+      requesterName: "Head Santos",
+      nodeId: "n2",
+      nodeLabel: "Accounting Certification",
+      targetRoleKey: "accounting_staff",
+      targetRoleLabel: "Accounting Staff",
+      contextSnapshot: { project_id: "proj-fund-1", amount: 120000 },
+      enteredAt: "2026-12-08T01:00:00Z",
+      dueAt: null,
+      canReturn: true,
+      canReject: true,
+    },
+  ]);
+  jest.mocked(fetchMySubmittedWorkflowInstances).mockResolvedValueOnce([]);
+
+  await render(<ActionInbox navigate={jest.fn()} initialView="decisions" />);
+
+  expect(
+    await screen.findByText("Project funding approvals"),
+  ).toBeOnTheScreen();
+  expect(
+    screen.getAllByText("Health Center Cold Chain Expansion"),
+  ).toHaveLength(1);
+  expect(
+    screen.getByRole("button", {
+      name: "Certify & reserve funds for Health Center Cold Chain Expansion",
+    }),
+  ).toBeOnTheScreen();
+  expect(screen.queryByText("You're all caught up")).toBeNull();
+});
+
+test("Head Reviews renders PendingProjectCompletionReviewsCard and deduplicates matching project_closeout workflow tokens", async () => {
+  mockProfile = { id: "actor", role: "head", org_id: "office-1" };
+  try {
+    jest.mocked(getAssignedIndependentReviews).mockResolvedValue([]);
+    jest.mocked(fetchAssignedSubtaskReviews).mockResolvedValueOnce([]);
+    jest.mocked(fetchInboxUpdatePage).mockResolvedValueOnce({ items: [] });
+    jest.mocked(listPendingProjectApprovals).mockResolvedValueOnce([]);
+    jest.mocked(fetchPendingProjectFundingCertifications).mockResolvedValueOnce([]);
+    jest.mocked(listPendingProjectCompletionReviews).mockResolvedValueOnce([
+      {
+        projectId: "proj-close-dup",
+        projectTitle: "Public Library Roof Repair",
+        orgId: "office-1",
+        projectLeadId: "lead-4",
+        projectLeadName: "Engr. Ramos",
+        requestedBy: "lead-4",
+        requestedByName: "Engr. Ramos",
+        requestedAt: "2026-12-08T02:00:00Z",
+        note: "Waterproofing and gutter inspection signed off.",
+        startDate: "2026-11-01",
+        targetDate: "2026-12-10",
+      },
+    ]);
+    jest.mocked(fetchMyPendingWorkflowApprovals).mockResolvedValueOnce([
+      {
+        tokenId: "tok-pc-dup",
+        instanceId: "inst-pc-dup",
+        blueprintId: "bp-pc",
+        workflowKey: "project_closeout_seal",
+        workflowName: "Project Closeout & Seal",
+        versionId: "v1",
+        versionNumber: 1,
+        entityType: "project_closeout",
+        entityId: "proj-close-dup",
+        entityTitle: "Public Library Roof Repair",
+        originOfficeId: "office-1",
+        officeName: "Engineering Office",
+        requesterId: "lead-4",
+        requesterName: "Engr. Ramos",
+        nodeId: "n2",
+        nodeLabel: "Head Final Completion",
+        targetRoleKey: "head",
+        targetRoleLabel: "Office Head",
+        contextSnapshot: {},
+        enteredAt: "2026-12-08T02:00:00Z",
+        dueAt: null,
+        canReturn: true,
+        canReject: false,
+      },
+    ]);
+    jest.mocked(fetchMySubmittedWorkflowInstances).mockResolvedValueOnce([]);
+
+    await render(<ActionInbox navigate={jest.fn()} initialView="decisions" />);
+
+    expect(
+      await screen.findByText("Project completion reviews"),
+    ).toBeOnTheScreen();
+    // Deduplicated: title appears once inside PendingProjectCompletionReviewsCard
+    expect(screen.getAllByText("Public Library Roof Repair")).toHaveLength(1);
+    expect(
+      screen.getByRole("button", {
+        name: "Review and complete Public Library Roof Repair",
+      }),
+    ).toBeOnTheScreen();
+    expect(screen.queryByText("You're all caught up")).toBeNull();
+  } finally {
+    mockProfile = { id: "actor", role: "member" };
+  }
 });

@@ -70,8 +70,8 @@ describe("TaskBentoComponents", () => {
     );
     expect(viewWithDates.getByText("Start date")).toBeOnTheScreen();
     expect(viewWithDates.getByText("Due date")).toBeOnTheScreen();
-    expect(viewWithDates.getByText("Nov 11, 2026")).toBeOnTheScreen();
-    expect(viewWithDates.getByText("Nov 12, 2026")).toBeOnTheScreen();
+    expect(viewWithDates.getByText("11/11/2026")).toBeOnTheScreen();
+    expect(viewWithDates.getByText("11/12/2026")).toBeOnTheScreen();
 
     const viewWithoutStart = await render(
       <BentoScheduleCards

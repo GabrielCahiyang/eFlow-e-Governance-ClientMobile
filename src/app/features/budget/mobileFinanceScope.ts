@@ -2,6 +2,7 @@ import type {
   DepartmentBudgetBundle,
   PettyCashRequest,
 } from "../../../core/web/app/features/budget/types";
+import { fromCentavos, toCentavos } from "../../../core/web/app/shared/currency";
 import type { RouteName } from "../../shared/routes";
 
 export const officeFinanceRoutes: readonly RouteName[] = [
@@ -79,18 +80,19 @@ export function cashReturnAmounts(
 ) {
   const cents = receipts.reduce(
     (total, receipt) =>
-      total +
-      (Number.isFinite(receipt.amount) ? Math.round(receipt.amount * 100) : 0),
+      total + (Number.isFinite(receipt.amount) ? toCentavos(receipt.amount) : 0),
     0,
   );
   const released =
     releasedAmount == null || !Number.isFinite(releasedAmount)
       ? undefined
-      : Math.round(releasedAmount * 100);
+      : toCentavos(releasedAmount);
   return {
-    spent: cents / 100,
+    spent: fromCentavos(cents),
     returned:
-      released === undefined ? undefined : Math.max(0, released - cents) / 100,
+      released === undefined
+        ? undefined
+        : fromCentavos(Math.max(0, released - cents)),
     exceedsRelease: released !== undefined && cents > released,
   };
 }
@@ -98,9 +100,11 @@ export function cashReturnAmounts(
 export function accountingRequestVisible(
   request: { status: string; releasedAmount?: number },
   accounting: boolean,
+  hasWorkflowAccess = false,
 ) {
   return (
     !accounting ||
+    hasWorkflowAccess ||
     accountingStatuses.has(request.status) ||
     (request.releasedAmount ?? 0) > 0
   );
@@ -165,11 +169,26 @@ export const authorizedStatuses = [
   "scheduled_for_release",
   "partially_released",
 ];
-const requestedStatuses = [
+export const pendingApprovalStatuses = [
   "pending",
   "pending_leader_review",
   "pending_department_approval",
-];
+] as const;
+
+const workflowTrackedCashStatuses = new Set<string>([
+  ...pendingApprovalStatuses,
+  "leader_changes_requested",
+  "department_changes_requested",
+]);
+
+export function isPendingCashApprovalStatus(status: string): boolean {
+  return (pendingApprovalStatuses as readonly string[]).includes(status);
+}
+
+export function isWorkflowTrackedCashStatus(status: string): boolean {
+  return workflowTrackedCashStatuses.has(status);
+}
+
 export const releasedStatuses = [
   "released",
   "liquidation_draft",
@@ -177,7 +196,7 @@ export const releasedStatuses = [
   "changes_requested",
 ];
 export const cashWorkflowStages = [
-  ["Requested", requestedStatuses],
+  ["Requested", pendingApprovalStatuses],
   ["Authorized or partly released", authorizedStatuses],
   ["Released or awaiting receipts", releasedStatuses],
   ["Under receipt review", reviewStatuses],

@@ -103,12 +103,6 @@ export function ProjectTaskTable({
       render: (t: Task) => text(t.priority || "medium"),
     },
     {
-      id: "effort",
-      title: "Estimated hours",
-      width: 115,
-      render: (t: Task) => text(`${t.estimatedHours || 0}h`),
-    },
-    {
       id: "dependencies",
       title: "Dependencies",
       width: 190,
@@ -251,10 +245,15 @@ export function ProjectCalendar({
           ‹
         </Button>
         <Text style={s.heading}>
-          {month.toLocaleDateString("en-PH", {
+          {new Intl.DateTimeFormat("en-PH", {
             month: "long",
             year: "numeric",
-          })}
+            timeZone: "Asia/Manila",
+          }).format(
+            new Date(
+              `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}-01T00:00:00+08:00`,
+            ),
+          )}
         </Text>
         <Button
           variant="outline"

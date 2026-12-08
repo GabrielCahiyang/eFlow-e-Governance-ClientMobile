@@ -63,8 +63,18 @@ import { ProjectFiles } from "./ProjectFiles";
 import { ProjectOffices } from "./ProjectOffices";
 import { ProjectAuditTrail } from "./ProjectAuditTrail";
 import { ProjectCloseoutSheet } from "./ProjectCloseoutSheet";
+import { ProjectCloseoutStatusPanel } from "./ProjectCloseoutStatusPanel";
 import { ProjectFundingCloseout } from "./ProjectFundingCloseout";
 import { ProjectFundingSummary } from "./ProjectFundingSummary";
+import { ProjectOpeningStatusPanel } from "./ProjectOpeningStatusPanel";
+import { ProjectPublication } from "../project-publication";
+import { isAdminRole } from "../../../core/web/app/shared/roles";
+import {
+  ProjectFundingCertificationsCard,
+  fetchPendingProjectFundingCertifications,
+} from "../budget";
+import { WORKFLOWS_CHANGED_EVENT } from "../../../core/web/app/features/workflows/services/workflowService";
+import { useWorkflowStates } from "../workflows";
 import { taskSections, type ProjectWorkView } from "./mobileProjects";
 import { useWorkStatus } from "../../shared/workStatusPresentation";
 import { workDisplayStatus } from "../../shared/statusLabels";
@@ -87,10 +97,10 @@ const views = [
   { id: "audit_trail", label: "Audit Trail" },
 ];
 const pageGutter = 16;
-const taskDateLabel = (value: string) => {
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value + "T00:00:00" : value;
-  return Number.isFinite(Date.parse(date)) ? dateLabel(date) : value;
-};
+const taskDateLabel = (value: string) =>
+  /^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isFinite(Date.parse(value))
+    ? dateLabel(value)
+    : value;
 const tools = [
   { id: "people", title: "Project people" },
   { id: "messages", title: "Project conversations" },
@@ -123,10 +133,44 @@ export function ProjectScreen({
   ]);
   const facts = useFacts(
     "project:" + scope,
-    () => retryTransientRead(() => fetchProject(id)),
+    () => retryTransientRead(() => fetchProject(id, { allowPlanning: true })),
     !!profile?.id,
   );
-  const [view, setView] = useState(initialView || "tasks");
+  const needsOpeningWorkflow = Boolean(
+    facts.data?.status === "planning" &&
+      (facts.data.projectApprovalStatus === "pending_head" ||
+        facts.data.projectApprovalStatus === "rejected"),
+  );
+  const openingWorkflow = useWorkflowStates(
+    "project_opening",
+    [id],
+    needsOpeningWorkflow,
+  );
+  const needsCloseoutWorkflow = Boolean(
+    facts.data?.status === "active" &&
+      facts.data.completionReviewStatus === "requested",
+  );
+  const closeoutWorkflow = useWorkflowStates(
+    "project_closeout",
+    [id],
+    needsCloseoutWorkflow,
+  );
+  const needsFundingCertification = Boolean(
+    facts.data &&
+      (facts.data.fundingApprovalStatus === "pending_head" ||
+        facts.data.fundingApprovalStatus === "pending_accounting"),
+  );
+  const projectFundingCerts = useFacts(
+    `project-funding-certs:${profile?.id}:${id}:${facts.data?.orgId || ""}`,
+    async () =>
+      (await fetchPendingProjectFundingCertifications(facts.data?.orgId)).filter(
+        (item) => item.projectId === id,
+      ),
+    !!profile?.id && needsFundingCertification,
+  );
+  const [view, setView] = useState(
+    initialView === "budget" ? "funding" : initialView || "tasks",
+  );
   const [mainViewMode, setMainViewMode] = useState<"cards" | "table">("cards");
   const [closeout, setCloseout] = useState<"complete" | "archive">();
   const [menu, setMenu] = useState(false);
@@ -242,6 +286,9 @@ export function ProjectScreen({
   const refresh = useCallback(async () => {
     await Promise.all([
       facts.refresh(),
+      openingWorkflow.refresh(),
+      closeoutWorkflow.refresh(),
+      projectFundingCerts.refresh(),
       setup.refresh(),
       createAccess.refresh(),
       groupFacts.refresh(),
@@ -252,6 +299,9 @@ export function ProjectScreen({
     ]);
   }, [
     facts.refresh,
+    openingWorkflow.refresh,
+    closeoutWorkflow.refresh,
+    projectFundingCerts.refresh,
     setup.refresh,
     createAccess.refresh,
     groupFacts.refresh,
@@ -288,9 +338,13 @@ export function ProjectScreen({
     const onChange = () => void latestRefresh.current();
     const unsubscribe = netProjectUpdates(id, onChange);
     nativeWindow.addEventListener("eflow:work-updated", onChange);
+    nativeWindow.addEventListener("eflow:project-setup", onChange);
+    nativeWindow.addEventListener(WORKFLOWS_CHANGED_EVENT, onChange);
     return () => {
       unsubscribe();
       nativeWindow.removeEventListener("eflow:work-updated", onChange);
+      nativeWindow.removeEventListener("eflow:project-setup", onChange);
+      nativeWindow.removeEventListener(WORKFLOWS_CHANGED_EVENT, onChange);
     };
   }, [id]);
 
@@ -316,15 +370,43 @@ export function ProjectScreen({
     (profile.org_id === project.orgId ||
       !!project.sourceCollaborationDraftId) &&
     project.status !== "archived";
+  const isNonHeadProjectLead = Boolean(
+    !canCloseout &&
+      !isAdminRole(profile?.role) &&
+      profile?.id &&
+      profile.is_active !== false &&
+      project.status === "active" &&
+      project.projectLeadId === profile.id,
+  );
+  const canOpenCloseout = canCloseout || isNonHeadProjectLead;
   const openWeb = (view: string, title: string) =>
     navigate({ name: "project", id, workspaceId, view, title });
   if (!projectReady && view !== "audit_trail") {
     return (
-      <Screen title={project.title}>
-        {setup.error ? (
+      <Screen title={project.title} onRefresh={refresh}>
+        {setup.error && project.status !== "planning" ? (
           <ErrorState error={setup.error} retry={() => void setup.refresh()} />
-        ) : !setup.data ? (
+        ) : !setup.data && project.status !== "planning" ? (
           <Loading label="Checking project setup" layout="project" />
+        ) : project.status === "planning" ? (
+          <>
+            <ProjectOpeningStatusPanel
+              project={project}
+              workflowState={openingWorkflow.states[project.id] ?? null}
+              workflowLoading={openingWorkflow.loading}
+              showOverviewSummary
+              onChanged={refresh}
+            />
+            {needsFundingCertification &&
+              !projectFundingCerts.error &&
+              (projectFundingCerts.data?.length ?? 0) > 0 && (
+                <ProjectFundingCertificationsCard
+                  items={projectFundingCerts.data!}
+                  focusProjectId={project.id}
+                  onChanged={refresh}
+                />
+              )}
+          </>
         ) : (
           <Notice>
             Finish project details, lead, dates, and funding before adding tasks
@@ -443,10 +525,33 @@ export function ProjectScreen({
           </DetailGroup>
         )}
       </Card>
+      {project.status === "planning" && (
+        <ProjectOpeningStatusPanel
+          project={project}
+          workflowState={openingWorkflow.states[project.id] ?? null}
+          workflowLoading={openingWorkflow.loading}
+          onChanged={refresh}
+        />
+      )}
+      {project.status === "active" &&
+        (project.completionReviewStatus === "requested" ||
+          project.completionReviewStatus === "changes_requested") && (
+          <ProjectCloseoutStatusPanel
+            project={project}
+            workflowState={closeoutWorkflow.states[project.id] ?? null}
+            canCloseout={canCloseout}
+            isNonHeadProjectLead={isNonHeadProjectLead}
+            onOpenCloseout={() => setCloseout("complete")}
+            onChanged={refresh}
+          />
+        )}
       {closed && (
         <Notice>
           This project is read-only. Task history remains available.
         </Notice>
+      )}
+      {project.status === "archived" && (
+        <ProjectPublication projectId={project.id} canPublish={false} />
       )}
       <BentoActionButtons
         style={{ marginVertical: 0 }}
@@ -863,11 +968,21 @@ export function ProjectScreen({
           )}
           {view === "funding" && (
             <>
+              {needsFundingCertification &&
+                !projectFundingCerts.error &&
+                (projectFundingCerts.data?.length ?? 0) > 0 && (
+                  <ProjectFundingCertificationsCard
+                    items={projectFundingCerts.data!}
+                    focusProjectId={project.id}
+                    onChanged={refresh}
+                  />
+                )}
               <ProjectFundingSummary
                 key={profile?.id + ":" + id}
                 projectId={id}
+                projectStatus={project.status}
                 workspaceId={workspaceId}
-                showCloseout={canCloseout && !closed}
+                showCloseout={canOpenCloseout && !closed}
                 navigate={navigate}
               />
               {!closed &&
@@ -933,7 +1048,17 @@ export function ProjectScreen({
                       : "Complete project",
                 },
               ]
-            : []),
+            : isNonHeadProjectLead
+              ? [
+                  {
+                    id: "closeout",
+                    title:
+                      project.completionReviewStatus === "requested"
+                        ? "View completion review"
+                        : "Request completion review",
+                  },
+                ]
+              : []),
         ]}
         onClose={() => setMenu(false)}
         onSelect={(option) => {
@@ -947,7 +1072,9 @@ export function ProjectScreen({
             });
           else if (option === "closeout")
             setCloseout(
-              project.status === "completed" ? "archive" : "complete",
+              canCloseout && project.status === "completed"
+                ? "archive"
+                : "complete",
             );
           else if (
             ["offices", "files", "funding", "audit_trail"].includes(option)
@@ -960,22 +1087,25 @@ export function ProjectScreen({
             );
         }}
       />
-      {closeout && canCloseout && profile?.id && (
-        <ProjectCloseoutSheet
-          key={scope + ":" + closeout}
-          project={project}
-          actor={profile.id}
-          mode={closeout}
-          workspaceId={workspaceId}
-          navigate={navigate}
-          onOpenFunding={() => {
-            setCloseout(undefined);
-            setView("funding");
-          }}
-          onClose={() => setCloseout(undefined)}
-          onSaved={refresh}
-        />
-      )}
+      {closeout &&
+        profile?.id &&
+        (closeout === "archive" ? canCloseout : canOpenCloseout) && (
+          <ProjectCloseoutSheet
+            key={scope + ":" + closeout}
+            project={project}
+            actor={profile.id}
+            actorRole={canCloseout ? "head" : "lead"}
+            mode={closeout}
+            workspaceId={workspaceId}
+            navigate={navigate}
+            onOpenFunding={() => {
+              setCloseout(undefined);
+              setView("funding");
+            }}
+            onClose={() => setCloseout(undefined)}
+            onSaved={refresh}
+          />
+        )}
       {addTask && (
         <ProjectTaskEditor
           scope={taskScope}

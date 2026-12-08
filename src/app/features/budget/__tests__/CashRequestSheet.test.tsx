@@ -39,6 +39,13 @@ jest.mock("../../../../core/web/app/features/budget/services/budgetService", () 
   uploadCashRequestAttachment: jest.fn(),
 }));
 
+jest.mock("../../../../core/web/app/shared/calendarDates", () => ({
+  ...jest.requireActual<
+    typeof import("../../../../core/web/app/shared/calendarDates")
+  >("../../../../core/web/app/shared/calendarDates"),
+  getPhilippineCalendarDate: () => "2026-11-15",
+}));
+
 jest.mock("../../../../core/web/app/features/budget/services/pettyCashVoucherService", () => ({
   createVoucherCashRequest: jest.fn(),
 }));
@@ -172,6 +179,15 @@ test("CashRequestSheet surfaces upload validation errors without duplicating the
   await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
   expect(createContextualCashRequest).toHaveBeenCalledTimes(1);
   expect(uploadCashRequestAttachment).toHaveBeenCalledTimes(2);
+  expect(uploadCashRequestAttachment).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      orgId: "office-1",
+      requestId: "req-1",
+      actor: "lead-1",
+      commandId: expect.any(String),
+      readOnly: false,
+    }),
+  );
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
@@ -197,7 +213,7 @@ test("CashRequestSheet constrains Needed by to taskSchedule and blocks expired t
 
   expect(
     screen.getByText(
-      "Choose a date within the task schedule (Nov 18, 2026 – Nov 25, 2026).",
+      "Choose a date within the task schedule (11/18/2026 – 11/25/2026).",
     ),
   ).toBeOnTheScreen();
 
@@ -206,7 +222,7 @@ test("CashRequestSheet constrains Needed by to taskSchedule and blocks expired t
   );
   expect(
     await screen.findByText(
-      "Needed-by date must be on or after the task start date (Nov 18, 2026).",
+      "Needed-by date must be on or after the task start date (11/18/2026).",
     ),
   ).toBeOnTheScreen();
   expect(createContextualCashRequest).not.toHaveBeenCalled();
@@ -236,7 +252,7 @@ test("CashRequestSheet constrains Needed by to taskSchedule and blocks expired t
   );
   expect(
     await screen.findByText(
-      "Needed-by date must be on or before the task due date (Nov 25, 2026).",
+      "Needed-by date must be on or before the task due date (11/25/2026).",
     ),
   ).toBeOnTheScreen();
   expect(createContextualCashRequest).not.toHaveBeenCalled();

@@ -1,5 +1,6 @@
 // Type declarations extracted from the web presentation module.
 
+
 import type { WorkPerson } from '../types';
 export interface WorkPeopleSummaryProps {
     leadId: string | null;

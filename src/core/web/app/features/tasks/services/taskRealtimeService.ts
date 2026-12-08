@@ -4,10 +4,14 @@ import { readAllRows } from '../../../shared/readAllRows';
 import type { Task } from "../taskTypes";
 import { rowToTask } from "./taskMapper";
 import { registerAuthCacheReset } from '../../../shared/authCacheReset';
+import { isDocumentVisible, registerExternalMemoryCache } from '../../../shared/queryCache';
+import { subscribeWorkChanges } from '../../../shared/workChanges';
 const taskListeners = new Set<(tasks: Task[]) => void>();
 const taskErrorListeners = new Set<(error: Error) => void>();
 let taskCache: Task[] | null = null;
 let taskLoadPromise: Promise<void> | null = null;
+let reloadQueued = false;
+let stopWorkChanges: (() => void) | undefined;
 const ACCESS_EVENT = 'eflow-project-access-changed';
 if (typeof __nativeWindow !== 'undefined') {
     const refreshActive = () => { if (taskListeners.size)
@@ -19,6 +23,9 @@ if (typeof __nativeWindow !== 'undefined') {
 }
 let accessRefreshTimer: ReturnType<typeof setInterval> | null = null;
 let cacheGeneration = 0;
+export function getCachedTasks(): Task[] | null { return taskCache; }
+registerExternalMemoryCache('tasks', 'Tasks', () => { ++cacheGeneration; taskCache = null; taskLoadPromise = null; if (taskListeners.size > 0)
+    void notifyTaskListeners(); }, () => ({ domain: 'tasks', entries: taskCache ? 1 : 0, approxBytes: taskCache ? taskCache.length * 320 : 0 }));
 registerAuthCacheReset(() => {
     ++cacheGeneration;
     taskCache = null;
@@ -37,18 +44,23 @@ function broadcastTasks(tasks: Task[]) {
     });
 }
 export async function notifyTaskListeners() {
-    if (taskLoadPromise)
+    if (taskLoadPromise) {
+        reloadQueued = true;
         return taskLoadPromise;
+    }
     const generation = cacheGeneration;
     taskLoadPromise = (async () => {
-        const data = await readAllRows<Record<string, unknown>>((from, to) => supabase
-            .from('tasks')
-            .select('*', { count: 'exact' })
-            .is('deleted_at', null)
-            .order('created_at', { ascending: false }).order('id', { ascending: true }).range(from, to));
-        if (data && generation === cacheGeneration) {
-            broadcastTasks(data.map(rowToTask));
-        }
+        do {
+            reloadQueued = false;
+            const data = await readAllRows<Record<string, unknown>>((from, to) => supabase
+                .from('tasks')
+                .select('*', { count: 'exact' })
+                .is('deleted_at', null)
+                .order('created_at', { ascending: false }).order('id', { ascending: true }).range(from, to));
+            if (data && generation === cacheGeneration) {
+                broadcastTasks(data.map(rowToTask));
+            }
+        } while (reloadQueued && generation === cacheGeneration);
     })()
         .catch((error) => {
         if (generation !== cacheGeneration)
@@ -108,8 +120,10 @@ export const seedTasksIfEmpty = async () => {
 };
 export const subscribeToTasks = (callback: (tasks: Task[]) => void, onError?: (error: Error) => void) => {
     taskListeners.add(callback);
+    stopWorkChanges ??= subscribeWorkChanges(() => void notifyTaskListeners());
     if (!accessRefreshTimer)
-        accessRefreshTimer = setInterval(() => void notifyTaskListeners(), 15000);
+        accessRefreshTimer = setInterval(() => { if (isDocumentVisible())
+            void notifyTaskListeners(); }, 45000);
     if (onError)
         taskErrorListeners.add(onError);
     if (taskCache)
@@ -119,6 +133,10 @@ export const subscribeToTasks = (callback: (tasks: Task[]) => void, onError?: (e
     // Protected task updates use authorized reads; grants can expire without a row event.
     return () => {
         taskListeners.delete(callback);
+        if (!taskListeners.size) {
+            stopWorkChanges?.();
+            stopWorkChanges = undefined;
+        }
         if (onError)
             taskErrorListeners.delete(onError);
         if (taskListeners.size === 0 && accessRefreshTimer) {

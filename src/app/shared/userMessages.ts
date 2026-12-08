@@ -76,6 +76,7 @@ const validations = [
   "Enter a work note.",
   "Describe what is blocking the work.",
   "Explain what needs to change.",
+  "Add a short note before sending back or rejecting.",
   "Enter the reason for your decision.",
   "A work note is required.",
   "Record a reason for this decision.",

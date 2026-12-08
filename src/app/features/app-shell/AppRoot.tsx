@@ -9,6 +9,7 @@ import { HostGrotesk_800ExtraBold } from "@expo-google-fonts/host-grotesk/800Ext
 import {
   AuthProvider,
   LoginScreen,
+  NativeSessionGuard,
   useAuth,
   useNativeEntryLink,
   InvitationScreen,
@@ -113,23 +114,25 @@ function SessionContent() {
     );
   }
   return (
-    <View style={{ flex: 1 }}>
+    <NativeSessionGuard>
       <View style={{ flex: 1 }}>
-        {user && profile ? (
-          <NativeWorkspace
-            key={sharedRoute?.id || profile.id}
-            initialRoute={sharedRoute}
+        <View style={{ flex: 1 }}>
+          {user && profile ? (
+            <NativeWorkspace
+              key={sharedRoute?.id || profile.id}
+              initialRoute={sharedRoute}
+            />
+          ) : (
+            <LoginScreen />
+          )}
+        </View>
+        {!!profile && (
+          <BackgroundAccessStatus
+            error={accessError}
+            retry={() => void refresh()}
           />
-        ) : (
-          <LoginScreen />
         )}
       </View>
-      {!!profile && (
-        <BackgroundAccessStatus
-          error={accessError}
-          retry={() => void refresh()}
-        />
-      )}
-    </View>
+    </NativeSessionGuard>
   );
 }

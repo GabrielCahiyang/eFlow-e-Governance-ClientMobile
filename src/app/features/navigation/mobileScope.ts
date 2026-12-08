@@ -104,12 +104,20 @@ export type MobileDestination = {
   title: string;
   reason?: string;
 };
+export type ResolveMobileRouteOptions = {
+  hasLeadingWork?: boolean;
+  isCustomRole?: boolean;
+};
+
 export function resolveMobileRoute(
   input: AppRoute,
   role: string,
   can: (key: string) => boolean,
   origin?: PrimaryTab,
+  options?: ResolveMobileRouteOptions,
 ): MobileDestination {
+  const hasLeadingWork = Boolean(options?.hasLeadingWork);
+  const isCustomRole = Boolean(options?.isCustomRole);
   const route = { ...input };
   if (route.name === "reviews") route.view = route.view || "decisions";
   if (route.name === "notifications" || route.name === "reviews")
@@ -206,7 +214,7 @@ export function resolveMobileRoute(
       reason:
         "This destination is available to authorized administrators in eFlow Web only.",
     };
-  if (!canOpenNativeSection(role, route.name, can))
+  if (!canOpenNativeSection(role, route.name, can, hasLeadingWork))
     return {
       ...result,
       disposition: "denied",
@@ -218,13 +226,23 @@ export function resolveMobileRoute(
           (route.name === "accounting_releases" ? "requests" : undefined),
       )
     : undefined;
+  const canOpenRequestsView =
+    (can("navigation.accounting_releases") &&
+      (role === "accounting_staff" || isCustomRole)) ||
+    (route.name === "budget" &&
+      Boolean(route.recordId) &&
+      can("navigation.department_budgets") &&
+      (role === "head" || isCustomRole));
+  const canOpenOverviewFinance =
+    role === "accounting_staff" ||
+    (role === "head" && route.name === "budget") ||
+    (isCustomRole &&
+      (can("navigation.accounting_overview") ||
+        can("navigation.accounting_releases") ||
+        (route.name === "budget" && can("navigation.department_budgets"))));
   if (
-    (financeView === "requests" &&
-      (role !== "accounting_staff" ||
-        !can("navigation.accounting_releases"))) ||
-    (financeView === "overview" &&
-      role !== "accounting_staff" &&
-      !(role === "head" && route.name === "budget"))
+    (financeView === "requests" && !canOpenRequestsView) ||
+    (financeView === "overview" && !canOpenOverviewFinance)
   )
     return {
       ...result,
@@ -240,9 +258,12 @@ export function resolveMobileRoute(
     ai_draft: "Open Edit project details, then Draft tasks to generate tasks and subtasks with AI.",
     import: "Choose Import PDF in the project header.",
   };
+  const canOpenReportsNatively =
+    route.view !== "web" &&
+    (role === "head" || (isCustomRole && can("navigation.reports")));
   if (
     webOnly[route.name] ||
-    (route.name === "reports" && (role !== "head" || route.view === "web")) ||
+    (route.name === "reports" && !canOpenReportsNatively) ||
     (route.name === "project" && !!route.id && advancedProject.has(route.view || "")) ||
     (route.name === "projects" && route.view === "project_setup" && role === "head") ||
     (route.name === "task" &&
@@ -253,7 +274,7 @@ export function resolveMobileRoute(
       ["planning", "access_management", "closeout", "file_management"].includes(
         route.view || "",
       )) ||
-    (officeFinanceRoutes.includes(route.name) && !accountingView(route.view))
+    (officeFinanceRoutes.includes(route.name) && !financeView)
   )
     return {
       ...result,
@@ -308,7 +329,12 @@ export function routeFitsWorkspace(
     return false;
   const projectId = route.name === "task" ? route.projectId : route.id;
   return (
-    !projectId || snapshot.projects.some((project) => project.id === projectId && project.status !== "planning")
+    !projectId ||
+    snapshot.projects.some(
+      (project) =>
+        project.id === projectId &&
+        (route.name === "project" || project.status !== "planning"),
+    )
   );
 }
 

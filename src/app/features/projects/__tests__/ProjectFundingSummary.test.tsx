@@ -25,7 +25,7 @@ jest.mock("../../../../platform/supabase", () => ({
 jest.mock(
   "../../../../core/web/app/features/projects/services/projectLifecycleService",
   () => ({
-    fetchProjectCompletionReadiness: async () => ({
+    fetchProjectCompletionReadiness: jest.fn(async () => ({
       projectId: "project-a",
       canComplete: false,
       blockers: [
@@ -44,7 +44,8 @@ jest.mock(
           unusedFunding: { unallocated: 5000, taskAllocations: [] },
         },
       ],
-    }),
+    })),
+    fetchProjectFinancialCloseoutSummary: jest.fn(async () => null),
   }),
 );
 
@@ -79,4 +80,40 @@ test("closeout names the subtask that holds unused funding and links to the corr
   expect(
     screen.queryByRole("button", { name: "Open project budget in eFlow Web" }),
   ).toBeNull();
+});
+
+test("renders centavo-exact financial closeout summary when returned budget data is loaded", async () => {
+  const { fetchProjectFinancialCloseoutSummary } = require("../../../../core/web/app/features/projects/services/projectLifecycleService");
+  jest.mocked(fetchProjectFinancialCloseoutSummary).mockResolvedValueOnce({
+    projectId: "project-closed",
+    projectTitle: "Bridge Paint",
+    status: "completed",
+    fundingNotRequired: false,
+    budgetBeforeActivation: 50000,
+    supplementalBudgetAdded: 0,
+    totalCertifiedBudget: 50000,
+    actualSpent: 35000,
+    returnedToOfficeBudget: 15000,
+    allocatedToTasks: 50000,
+    unreturnedBalance: 0,
+    unusedTaskAllocations: 0,
+    taskCashReleased: 0,
+    taskCashReturned: 0,
+    outstandingAdvances: 0,
+    isFullyReconciled: true,
+    sources: [],
+  });
+  await render(
+    <ProjectFundingSummary
+      projectId="project-closed"
+      projectStatus="completed"
+      workspaceId="workspace-a"
+      navigate={jest.fn()}
+    />,
+  );
+  expect(
+    await screen.findByText(
+      "Certified (₱50,000.00) = Actual spent (₱35,000.00) + Returned (₱15,000.00)",
+    ),
+  ).toBeOnTheScreen();
 });

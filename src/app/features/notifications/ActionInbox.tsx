@@ -66,12 +66,37 @@ import {
   normalizeInboxSearch,
   type InboxCategory,
 } from "./inboxCategories";
-import { getActionableSettlementEscalations } from "../budget";
+import {
+  ProjectFundingCertificationsCard,
+  fetchPendingProjectFundingCertifications,
+  getActionableSettlementEscalations,
+} from "../budget";
+import { isAdminRole } from "../../../core/web/app/shared/roles";
+import {
+  listPendingProjectApprovals,
+  listPendingProjectCompletionReviews,
+} from "../../../core/web/app/features/projects/services/projectLifecycleService";
+import { WORKFLOWS_CHANGED_EVENT } from "../../../core/web/app/features/workflows/services/workflowService";
+import { PendingProjectApprovalsCard } from "../projects/PendingProjectApprovalsCard";
+import { PendingProjectCompletionReviewsCard } from "../projects/PendingProjectCompletionReviewsCard";
+import {
+  GeneralWorkflowReviewSheet,
+  formatWorkflowQueueMeta,
+  pendingWorkflowRoute,
+  usePendingWorkflowApprovals,
+  workflowEntityDedupKey,
+  workflowReviewBucket,
+  type PendingWorkflowApproval,
+  type ReturnedWorkflowInstance,
+} from "../workflows";
 import type { AppRoute, Navigate } from "../../shared/routes";
 
 type Decision = DecisionItem & {
-  route: AppRoute;
+  route?: AppRoute;
   verifyRoute?: () => Promise<AppRoute>;
+  dedupKey?: string;
+  pendingWorkflow?: PendingWorkflowApproval;
+  returnedWorkflow?: ReturnedWorkflowInstance;
 };
 type Entry =
   { key: string; decision: Decision } | { key: string; update: Notification };
@@ -135,6 +160,33 @@ export function ActionInbox({
     () => getAssignedIndependentReviews(actor),
     reviews,
   );
+  const pendingWorkflows = usePendingWorkflowApprovals(
+    actor,
+    isAdminRole(profile?.role),
+    reviews,
+  );
+  const pendingProjectApprovals = useFacts(
+    `inbox-project-approvals:${actor}:${profile?.org_id || ""}`,
+    () => listPendingProjectApprovals(profile?.org_id || undefined),
+    reviews && !isAdminRole(profile?.role),
+  );
+  const pendingFundingCerts = useFacts(
+    `inbox-funding-certs:${actor}:${profile?.org_id || ""}`,
+    () => fetchPendingProjectFundingCertifications(profile?.org_id || undefined),
+    reviews && !isAdminRole(profile?.role),
+  );
+  const pendingCompletionReviews = useFacts(
+    `inbox-project-completions:${actor}:${profile?.org_id || ""}`,
+    async () =>
+      typeof listPendingProjectCompletionReviews === "function"
+        ? listPendingProjectCompletionReviews(profile?.org_id || undefined)
+        : [],
+    reviews && profile?.role === "head" && !isAdminRole(profile?.role),
+  );
+  const [activeWorkflowSheet, setActiveWorkflowSheet] = useState<{
+    pending?: PendingWorkflowApproval;
+    returned?: ReturnedWorkflowInstance;
+  } | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [category, setCategory] = useState<InboxCategory>("all");
   const [reviewKind, setReviewKind] = useState<ReviewKind>("all");
@@ -194,6 +246,10 @@ export function ActionInbox({
       tasks.refresh(),
       subtaskReviews.refresh(),
       finance.refresh(),
+      pendingWorkflows.refresh(),
+      pendingProjectApprovals.refresh(),
+      pendingFundingCerts.refresh(),
+      pendingCompletionReviews.refresh(),
       escalations.refresh(),
       updates.refresh(),
       filteredUpdates.refresh(),
@@ -213,6 +269,10 @@ export function ActionInbox({
           tasks.refresh(),
           subtaskReviews.refresh(),
           finance.refresh(),
+          pendingWorkflows.refresh(),
+          pendingProjectApprovals.refresh(),
+          pendingFundingCerts.refresh(),
+          pendingCompletionReviews.refresh(),
           escalations.refresh(),
           force ? updates.refresh() : updates.refreshIfStale(),
           force ? filteredUpdates.refresh() : filteredUpdates.refreshIfStale(),
@@ -259,10 +319,14 @@ export function ActionInbox({
       .subscribe(live.onChannelStatus);
     const workChanged = () => changes.schedule();
     nativeWindow.addEventListener("eflow:work-updated", workChanged);
+    nativeWindow.addEventListener("eflow:project-setup", workChanged);
+    nativeWindow.addEventListener(WORKFLOWS_CHANGED_EVENT, workChanged);
     return () => {
       live.dispose();
       changes.dispose();
       nativeWindow.removeEventListener("eflow:work-updated", workChanged);
+      nativeWindow.removeEventListener("eflow:project-setup", workChanged);
+      nativeWindow.removeEventListener(WORKFLOWS_CHANGED_EVENT, workChanged);
       void supabase.removeChannel(channel);
     };
   }, [
@@ -270,6 +334,10 @@ export function ActionInbox({
     tasks.refresh,
     subtaskReviews.refresh,
     finance.refresh,
+    pendingWorkflows.refresh,
+    pendingProjectApprovals.refresh,
+    pendingFundingCerts.refresh,
+    pendingCompletionReviews.refresh,
     escalations.refresh,
     updates.refresh,
     updates.refreshIfStale,
@@ -291,6 +359,10 @@ export function ActionInbox({
   ).map((item) => ({
     key: item.key,
     kind: item.entityId ? "subtask" : "task",
+    dedupKey: workflowEntityDedupKey(
+      item.entityId ? "subtask_submission" : "task_submission",
+      item.entityId || item.taskId,
+    ),
     title: item.title,
     context:
       (item.entityId ? "Subtask review · " : "Task review · ") + item.context,
@@ -355,6 +427,7 @@ export function ActionInbox({
     decisions.push({
       key: "subtask-proposal:" + review.id,
       kind: "subtask",
+      dedupKey: workflowEntityDedupKey("subtask_submission", review.node_id),
       title: review.subtask_title,
       context: review.cash_blocked
         ? `${review.task_title} · Waiting for cash settlement`
@@ -400,10 +473,140 @@ export function ActionInbox({
       });
     }
   }
+  const allPendingProjects =
+    reviews && !pendingProjectApprovals.error
+      ? (pendingProjectApprovals.data ?? [])
+      : [];
+  const pendingProjectIdSet = new Set(
+    allPendingProjects.map((entry) => entry.projectId),
+  );
+  const allPendingFundingCerts =
+    reviews && !pendingFundingCerts.error
+      ? (pendingFundingCerts.data ?? [])
+      : [];
+  const pendingFundingCertIdSet = new Set(
+    allPendingFundingCerts.map((entry) => entry.id),
+  );
+  const allPendingCompletionReviews =
+    reviews && !pendingCompletionReviews.error
+      ? (pendingCompletionReviews.data ?? [])
+      : [];
+  const pendingCompletionReviewIdSet = new Set(
+    allPendingCompletionReviews.map((entry) => entry.projectId),
+  );
+  if (reviews && !pendingWorkflows.error) {
+    for (const wfItem of pendingWorkflows.pending) {
+      if (
+        wfItem.entityType === "project_opening" &&
+        pendingProjectIdSet.has(wfItem.entityId)
+      ) {
+        continue;
+      }
+      if (
+        wfItem.entityType === "project_funding" &&
+        pendingFundingCertIdSet.has(wfItem.entityId)
+      ) {
+        continue;
+      }
+      if (
+        wfItem.entityType === "project_closeout" &&
+        pendingCompletionReviewIdSet.has(wfItem.entityId)
+      ) {
+        continue;
+      }
+      const meta = formatWorkflowQueueMeta(wfItem);
+      const dedupKey = workflowEntityDedupKey(
+        wfItem.entityType,
+        wfItem.entityId,
+      );
+      const existing = decisions.find((entry) => entry.dedupKey === dedupKey);
+      if (existing) {
+        existing.workflowStage = meta.stageLabel;
+        existing.workflowQuorum = meta.quorumLabel;
+        existing.workflowAmountLabel = meta.amountLabel;
+        existing.workflowDueLabel = meta.dueLabel;
+        existing.workflowOverdue = meta.overdue;
+        continue;
+      }
+      const route = pendingWorkflowRoute(wfItem, profile!.role);
+      decisions.push({
+        key: "wf-token:" + wfItem.tokenId,
+        kind: workflowReviewBucket(wfItem.entityType),
+        dedupKey,
+        title: wfItem.entityTitle,
+        context: meta.contextLine,
+        workflowStage: meta.stageLabel,
+        workflowQuorum: meta.quorumLabel,
+        workflowAmountLabel: meta.amountLabel,
+        workflowDueLabel: meta.dueLabel,
+        workflowOverdue: meta.overdue,
+        route,
+        pendingWorkflow: route ? undefined : wfItem,
+      });
+    }
+    for (const returned of pendingWorkflows.returned) {
+      decisions.push({
+        key: "wf-returned:" + returned.id,
+        kind: "request",
+        title: returned.entityTitle,
+        context: `${returned.workflowName} · Returned for revisions`,
+        workflowStage: "Resubmit",
+        returnedWorkflow: returned,
+      });
+    }
+  }
   const allAssigned = [
     ...new Map(decisions.map((item) => [item.key, item])).values(),
   ];
   const reviewQuery = reviewSearch.trim().toLowerCase();
+  const visiblePendingProjects =
+    reviewKind === "all" || reviewKind === "project"
+      ? allPendingProjects.filter((item) => {
+          if (!reviewQuery) return true;
+          return `${item.title} ${item.officeName} ${item.projectLeadName} ${item.requestedByName} ${item.description} ${item.scope}`
+            .toLowerCase()
+            .includes(reviewQuery);
+        })
+      : [];
+  const visiblePendingFundingCerts =
+    reviewKind === "all" || reviewKind === "financial"
+      ? allPendingFundingCerts.filter((item) => {
+          if (!reviewQuery) return true;
+          return `${item.projectTitle} ${item.requestedByName} ${item.headApprovedByName} ${item.reason}`
+            .toLowerCase()
+            .includes(reviewQuery);
+        })
+      : [];
+  const visiblePendingCompletionReviews =
+    reviewKind === "all" || reviewKind === "project"
+      ? allPendingCompletionReviews.filter((item) => {
+          if (!reviewQuery) return true;
+          return `${item.projectTitle} ${item.projectLeadName} ${item.requestedByName} ${item.note}`
+            .toLowerCase()
+            .includes(reviewQuery);
+        })
+      : [];
+  const summaryItems: DecisionItem[] = [
+    ...allAssigned,
+    ...allPendingProjects.map((item) => ({
+      key: "project-opening:" + item.projectId,
+      kind: "project" as const,
+      title: item.title,
+      context: item.officeName || "Project opening approval",
+    })),
+    ...allPendingCompletionReviews.map((item) => ({
+      key: "project-closeout:" + item.projectId,
+      kind: "project" as const,
+      title: item.projectTitle,
+      context: "Project completion review",
+    })),
+    ...allPendingFundingCerts.map((item) => ({
+      key: "project-funding:" + item.id,
+      kind: "financial" as const,
+      title: item.projectTitle,
+      context: "Project funding certification",
+    })),
+  ];
   const assigned = allAssigned.filter((item) => {
     if (reviewKind !== "all" && item.kind !== reviewKind) return false;
     if (!reviewQuery) return true;
@@ -429,8 +632,21 @@ export function ActionInbox({
       })),
     });
 
-  const sources = reviews ? [tasks, finance, work, subtaskReviews] : [feed];
-  const initial = sources.some((source) => source.loading && !source.data);
+  const sources = reviews
+    ? [
+        tasks,
+        finance,
+        work,
+        subtaskReviews,
+        pendingWorkflows,
+        pendingProjectApprovals,
+        pendingFundingCerts,
+        pendingCompletionReviews,
+      ]
+    : [feed];
+  const initial = sources.some((source) =>
+    "data" in source ? source.loading && !source.data : source.loading,
+  );
   const issues = (
     reviews
       ? [
@@ -438,6 +654,14 @@ export function ActionInbox({
           subtaskReviews.error && "Assigned Subtask reviews could not load.",
           finance.error &&
             "Assigned financial reviews couldn't load. Please try again.",
+          pendingWorkflows.error &&
+            "Routed workflow approvals could not load.",
+          pendingProjectApprovals.error &&
+            "Pending project approvals could not load.",
+          pendingFundingCerts.error &&
+            "Pending project funding approvals could not load.",
+          pendingCompletionReviews.error &&
+            "Pending project completion reviews could not load.",
           (work.error ||
             work.data?.issues.length ||
             work.data?.unavailable.length) &&
@@ -513,8 +737,16 @@ export function ActionInbox({
   };
 
   const openDecisionRoute = (decision: Decision) => {
+    if (decision.pendingWorkflow || decision.returnedWorkflow) {
+      setActiveWorkflowSheet({
+        pending: decision.pendingWorkflow,
+        returned: decision.returnedWorkflow,
+      });
+      return;
+    }
     const { verifyRoute, route } = decision;
-    if (!verifyRoute) navigate(route);
+    if (!route && !verifyRoute) return;
+    if (!verifyRoute) navigate(route!);
     else void openDecision.run(async () => navigate(await verifyRoute()));
   };
 
@@ -559,7 +791,7 @@ export function ActionInbox({
           )}
           {reviews && (
             <ReviewsHeader
-              totalCount={allAssigned.length}
+              totalCount={summaryItems.length}
               showBack={tabRoot || !!navHeader?.onBack}
               onBack={navHeader?.onBack ?? (() => navigate({ name: "overview" }))}
             />
@@ -647,10 +879,10 @@ export function ActionInbox({
               </ScrollView>
             </View>
           )}
-          {reviews && !initial && <ReviewsSummaryHero items={allAssigned} />}
-          {reviews && (allAssigned.length > 0 || reviewKind !== "all" || !!reviewSearch) && (
+          {reviews && !initial && <ReviewsSummaryHero items={summaryItems} />}
+          {reviews && (summaryItems.length > 0 || reviewKind !== "all" || !!reviewSearch) && (
             <ReviewsFilterBar
-              items={allAssigned}
+              items={summaryItems}
               reviewKind={reviewKind}
               onSelectKind={setReviewKind}
               searchText={reviewSearch}
@@ -666,6 +898,37 @@ export function ActionInbox({
           )}
           {!!markError && <ErrorState error={markError} />}
           {!!openDecision.error && <ErrorState error={openDecision.error} />}
+          {reviews && visiblePendingProjects.length > 0 && (
+            <PendingProjectApprovalsCard
+              items={visiblePendingProjects}
+              onChanged={async () => {
+                await refresh();
+              }}
+              onOpenProject={(projectId, title) =>
+                navigate({ name: "project", id: projectId, title })
+              }
+            />
+          )}
+          {reviews && visiblePendingCompletionReviews.length > 0 && (
+            <PendingProjectCompletionReviewsCard
+              items={visiblePendingCompletionReviews}
+              navigate={navigate}
+              onChanged={async () => {
+                await refresh();
+              }}
+            />
+          )}
+          {reviews && visiblePendingFundingCerts.length > 0 && (
+            <ProjectFundingCertificationsCard
+              items={visiblePendingFundingCerts}
+              onChanged={async () => {
+                await refresh();
+              }}
+              onOpenProject={(projectId, title) =>
+                navigate({ name: "project", id: projectId, view: "funding", title })
+              }
+            />
+          )}
           {reviews && assigned.length > 0 && (
             <ReviewsQueueCard items={assigned} onOpen={openDecisionRoute} />
           )}
@@ -749,7 +1012,13 @@ export function ActionInbox({
         );
       }}
       ListEmptyComponent={
-        reviews && assigned.length > 0 ? undefined : initial ||
+        reviews &&
+        (assigned.length > 0 ||
+          visiblePendingProjects.length > 0 ||
+          visiblePendingCompletionReviews.length > 0 ||
+          visiblePendingFundingCerts.length > 0)
+          ? undefined
+          : initial ||
           (!reviews && feed.hasMore && !feed.moreError) ? (
           <FeedSkeleton
             label="Loading your Inbox"
@@ -864,6 +1133,17 @@ export function ActionInbox({
             setStatusOpen(false);
           }}
           onClose={() => setStatusOpen(false)}
+        />
+      )}
+      {reviews && (
+        <GeneralWorkflowReviewSheet
+          open={Boolean(activeWorkflowSheet)}
+          pendingItem={activeWorkflowSheet?.pending ?? null}
+          returnedItem={activeWorkflowSheet?.returned ?? null}
+          onClose={() => setActiveWorkflowSheet(null)}
+          onCompleted={async () => {
+            await refresh();
+          }}
         />
       )}
     </View>

@@ -1,3 +1,4 @@
+import { useTheme } from "../../components/ui/Appearance";
 import {
   Button,
   Card,
@@ -8,6 +9,7 @@ import {
   Notice,
   peso,
 } from "../../components/ui";
+import { Text } from "../../components/ui/Typography";
 import { useFacts } from "../../shared/useFacts";
 import { useAuth } from "../authentication";
 import { useAction } from "../../shared/useAction";
@@ -15,14 +17,18 @@ import { useToast } from "../../components/ui/Toast";
 import { formDraftKey, useRetainedDraft } from "../../shared/formDraftMemory";
 import { saveSharedWork } from "../../shared/sharedWorkRequest";
 import { draftStore } from "../../../platform/draftStore";
+import { nativeWindow } from "../../../platform/webRuntime";
 import { PublicMessageError } from "../../shared/userMessages";
 import { confirmAction } from "../../shared/confirm";
+import { toCentavos } from "../../../core/web/app/shared/currency";
 import { useCashRequestUpdates } from "./useCashRequestUpdates";
 import {
   fetchCashReturnClearance,
   verifySavedReturn,
   type CashReturnClearance,
 } from "./workFinancialClearance";
+
+const MAX_RETURN_REFERENCE = 2000;
 
 export function CashReturnPanel({
   liquidationId,
@@ -40,6 +46,7 @@ export function CashReturnPanel({
   onSaved: () => Promise<void>;
 }) {
   const { profile } = useAuth();
+  const palette = useTheme();
   const actor = profile?.id;
   const action = useAction();
   const { toast } = useToast();
@@ -68,10 +75,20 @@ export function CashReturnPanel({
   );
   if (!(amount > 0)) return null;
   const current = facts.loading || facts.error ? undefined : facts.data;
+  const returnVerified = Boolean(current?.received || current?.approved);
   const permitted =
     !!current &&
     current.packageVersion === version &&
-    current.amount === amount;
+    toCentavos(current.amount) === toCentavos(amount);
+  const referenceLen = draft.reference.length;
+  const referenceRatio = referenceLen / MAX_RETURN_REFERENCE;
+  const counterColor =
+    referenceRatio >= 1
+      ? palette.danger
+      : referenceRatio >= 0.85
+        ? palette.warning
+        : palette.mutedLabel;
+
   const send = (kind: "acknowledge" | "approve") =>
     void action
       .run(async () => {
@@ -81,7 +98,7 @@ export function CashReturnPanel({
         if (
           !pending &&
           (fresh.packageVersion !== version ||
-            fresh.amount !== amount ||
+            toCentavos(fresh.amount) !== toCentavos(amount) ||
             !(kind === "acknowledge" ? fresh.canAcknowledge : fresh.canApprove))
         )
           throw new PublicMessageError(
@@ -89,18 +106,14 @@ export function CashReturnPanel({
           );
         if (!pending && !draft.reference.trim())
           throw new PublicMessageError(
-            "Enter the receiving reference or approval note.",
+            "Enter the official receiving OR # or receipt reference.",
           );
         if (
           !pending &&
           !(await confirmAction(
-            kind === "acknowledge"
-              ? "Acknowledge cash received?"
-              : "Approve this cash return?",
-            kind === "acknowledge"
-              ? `Confirm you physically received ${peso(amount)}. This does not approve the return.`
-              : `Verify the ${peso(amount)} return and Accounting acknowledgment. Settlement is a separate action.`,
-            kind === "acknowledge" ? "Acknowledge receipt" : "Approve return",
+            "Acknowledge cash received?",
+            `Confirm you physically received ${peso(amount)}.`,
+            "Acknowledge receipt",
           ))
         )
           return;
@@ -130,21 +143,25 @@ export function CashReturnPanel({
             value.packageVersion === version &&
             (expected === "acknowledge"
               ? "received" in value && value.received === true
-              : "approved" in value && value.approved === true),
+              : ("approved" in value && value.approved === true) ||
+                ("received" in value && value.received === true)),
           !!pending,
         );
         clearDraft();
         toast(
           expected === "acknowledge"
-            ? "Cash receipt acknowledged. Head approval is still required."
-            : "Cash return approved. Settlement is still required.",
+            ? "Cash return verified by Accounting."
+            : "Cash return verified.",
           "success",
         );
+        nativeWindow.dispatchEvent({ type: "eflow:finance-updated" });
+        nativeWindow.dispatchEvent({ type: "eflow:expenses-updated" });
         await Promise.all([facts.refresh(), recovery.refresh(), onSaved()]);
       })
       .then((success) => {
         if (!success) void recovery.refresh();
       });
+
   return (
     <Card title="Unused cash return">
       {!!action.error && <ErrorState context="action" error={action.error} />}
@@ -154,12 +171,10 @@ export function CashReturnPanel({
       ) : facts.error ? (
         <ErrorState error={facts.error} retry={() => void facts.refresh()} />
       ) : (
-        <Notice tone={current?.approved ? "success" : "info"}>
-          {current?.approved
-            ? "Return approved by the Office Head. Financial settlement remains separate."
-            : current?.received
-              ? "Cash received by Accounting — awaiting Office Head approval."
-              : "Accounting must acknowledge the actual cash received before the Office Head can approve the return."}
+        <Notice tone={returnVerified ? "success" : "info"}>
+          {returnVerified
+            ? `Returned cash (${peso(amount)}) verified by Accounting.`
+            : `Accounting verifies physical receipt of the ${peso(amount)} unused cash return and records the receiving OR # during settlement.`}
         </Notice>
       )}
       {!!current?.reference && (
@@ -173,42 +188,41 @@ export function CashReturnPanel({
       )}
       {!readOnly &&
         permitted &&
-        (current.canAcknowledge || current.canApprove) &&
+        current.canAcknowledge &&
+        !returnVerified &&
         !recovery.data &&
         !recovery.loading &&
         !recovery.error && (
-          <Field
-            label={
-              current.canAcknowledge
-                ? "Receiving reference"
-                : "Return approval note"
-            }
-            required
-            value={draft.reference}
-            onChangeText={(reference) => updateDraft({ reference })}
-            maxLength={2000}
-            multiline
-          />
-        )}
-      {!readOnly &&
-        permitted &&
-        !recovery.data &&
-        !recovery.loading &&
-        !recovery.error &&
-        current.canAcknowledge && (
-          <Button busy={action.busy} onPress={() => send("acknowledge")}>
-            Acknowledge cash received
-          </Button>
-        )}
-      {!readOnly &&
-        permitted &&
-        !recovery.data &&
-        !recovery.loading &&
-        !recovery.error &&
-        current.canApprove && (
-          <Button busy={action.busy} onPress={() => send("approve")}>
-            Approve cash return
-          </Button>
+          <>
+            <Field
+              label="Receiving reference"
+              required
+              placeholder="Enter the official receiving OR # or receipt reference"
+              value={draft.reference}
+              onChangeText={(reference) => updateDraft({ reference })}
+              maxLength={MAX_RETURN_REFERENCE}
+              editable={!action.busy}
+              multiline
+            />
+            <Text
+              style={{
+                fontSize: 11.5,
+                textAlign: "right",
+                color: counterColor,
+                fontVariant: ["tabular-nums"],
+              }}
+            >
+              {referenceLen.toLocaleString()} /{" "}
+              {MAX_RETURN_REFERENCE.toLocaleString()}
+            </Text>
+            <Button
+              busy={action.busy}
+              disabled={!draft.reference.trim()}
+              onPress={() => send("acknowledge")}
+            >
+              Acknowledge cash received
+            </Button>
+          </>
         )}
       {!readOnly && !!recovery.data && (
         <Button

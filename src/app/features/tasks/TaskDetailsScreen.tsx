@@ -57,6 +57,7 @@ import { evidenceScope, type EvidenceRequest } from "./taskEvidence";
 import { draftStore } from "../../../platform/draftStore";
 import { TaskExecutionSheet } from "./TaskExecutionSheet";
 import { TaskReviewPanel } from "./TaskReviewPanel";
+import { ApprovalJourneyStrip } from "../workflows";
 import { TaskActivity } from "./TaskActivity";
 import { WorkTreePanel } from "./WorkTreePanel";
 import { WorkEditorSheet } from "./WorkEditorSheet";
@@ -709,7 +710,12 @@ export function TaskDetailsScreen({
                     : "This task cannot start because its prerequisites are incomplete."}
                 </Notice>
               )}
-            <WorkFinancialClearancePanel root={id} readOnly={readOnly || isProjectOnHold} onSaved={refresh}/>
+            <WorkFinancialClearancePanel
+              root={id}
+              entityTitle={task.title}
+              readOnly={readOnly || isProjectOnHold}
+              onSaved={refresh}
+            />
             {!executionBlocked &&
               participant &&
               task.status === "in_progress" &&
@@ -1002,6 +1008,12 @@ export function TaskDetailsScreen({
               Check saved evidence submission
             </Button>
           )}
+          <ApprovalJourneyStrip
+            entityType="task_submission"
+            entityId={task.id}
+            entityTitle={task.title}
+            compact
+          />
           <TaskReviewPanel
             task={task}
             initialSubmissionId={submissionId}

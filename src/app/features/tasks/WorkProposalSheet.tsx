@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { StyleSheet, View } from "react-native";
 import Check from "lucide-react-native/icons/check";
+import GitBranch from "lucide-react-native/icons/git-branch";
 import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import Upload from "lucide-react-native/icons/upload";
@@ -44,6 +46,13 @@ import {
   type WorkProposal,
 } from "./workProposals";
 import { assertWorkAcceptanceAvailable } from "../budget";
+import {
+  ApprovalStageBadgeButton,
+  WorkflowActionBar,
+  useWorkflowStates,
+} from "../workflows";
+import { formatManilaDateTime } from "../../../core/web/app/shared/calendarDisplay";
+import { getWorkflowEntityCapabilities } from "../../../core/web/app/features/workflows/types";
 import { fetchWorkTree } from "../../../core/web/app/features/nested-work/services/workTreeService";
 import { selectNodeWorkCapability } from "../../../core/web/app/features/nested-work/selectors/capabilities";
 import { workScope } from "./branchInspector";
@@ -53,9 +62,11 @@ export function WorkProposalReview({
   actor,
   root,
   node,
+  entityTitle,
   proposalId,
   officeSubtask,
   readOnly,
+  isAdmin = false,
   canDecideProposals = true,
   canParticipate = true,
   showEmpty,
@@ -66,9 +77,11 @@ export function WorkProposalReview({
   actor: string;
   root: string;
   node?: string;
+  entityTitle?: string;
   proposalId?: string;
   officeSubtask?: boolean;
   readOnly?: boolean;
+  isAdmin?: boolean;
   canDecideProposals?: boolean;
   canParticipate?: boolean;
   showEmpty?: boolean;
@@ -77,6 +90,15 @@ export function WorkProposalReview({
   onSaved: () => Promise<void>;
 }) {
   const palette = useTheme();
+  const wfEnabled = Boolean(officeSubtask && node && !isAdmin);
+  const wfStates = useWorkflowStates(
+    "subtask_submission",
+    node ? [node] : [],
+    wfEnabled,
+  );
+  const workflowState =
+    wfEnabled && node ? (wfStates.states[node] ?? null) : null;
+  const wfCaps = getWorkflowEntityCapabilities("subtask_submission");
   const facts = useFacts(`work-proposals:${actor}:${root}:${node ?? ""}`, () =>
     fetchWorkProposals(root, node),
   );
@@ -154,6 +176,7 @@ export function WorkProposalReview({
       facts.refresh(),
       cash.refresh(),
       recovery.refresh(),
+      wfStates.refresh(),
       onSaved(),
     ]);
   };
@@ -187,7 +210,7 @@ export function WorkProposalReview({
           );
         const id = pending?.id ?? crypto.randomUUID();
         const nextState = selected.approve ? "approved" : "changes_requested";
-        await saveSharedWork(
+        const decided = await saveSharedWork(
           actor,
           scope,
           "m7_decide_work",
@@ -200,21 +223,36 @@ export function WorkProposalReview({
               p_note: reason.trim() || null,
             },
           },
-          (value): value is WorkProposal =>
-            !!value &&
-            typeof value === "object" &&
-            "id" in value &&
-            value.id === selected.id &&
-            "state" in value &&
-            value.state === nextState &&
-            "decision_request" in value &&
-            value.decision_request === id,
+          (value): value is WorkProposal => {
+            if (!value || typeof value !== "object") return false;
+            const rec = value as Partial<WorkProposal> & {
+              decision_request?: unknown;
+            };
+            if (rec.id !== selected.id) return false;
+            if (rec.state === nextState && rec.decision_request === id)
+              return true;
+            // Multi-stage subtask workflow: Stage 1 approved cleanly and forwarded
+            // reviewer_id to the next stage while keeping the proposal pending.
+            return Boolean(
+              selected.approve &&
+                rec.state === "pending" &&
+                typeof rec.reviewer_id === "string" &&
+                rec.reviewer_id !== actor,
+            );
+          },
           !!pending,
+        );
+        const forwardedToNextStage = Boolean(
+          selected.approve && decided?.state === "pending",
         );
         clearDecisionDraft();
         setDecision(undefined);
         toast(
-          selected.approve ? "Work approved." : "Changes requested.",
+          forwardedToNextStage
+            ? "Stage approved — forwarded to next approver."
+            : selected.approve
+              ? "Work approved."
+              : "Changes requested.",
           "success",
         );
         await refresh();
@@ -222,13 +260,38 @@ export function WorkProposalReview({
       .then((success) => {
         if (!success) void recovery.refresh();
       });
+  const activeSubtaskWorkflow = Boolean(
+    workflowState?.instanceStatus === "in_progress",
+  );
+  const latestLeadCompletion = items.find(
+    (item) =>
+      item.kind === "completion" &&
+      item.submitted_as_lead === true &&
+      item.state === "pending",
+  );
+  const isLeadCompletionAuthor = Boolean(
+    latestLeadCompletion && latestLeadCompletion.author_id === actor,
+  );
+  const activeWorkflowCanAct = Boolean(
+    activeSubtaskWorkflow &&
+      !readOnly &&
+      !isAdmin &&
+      !isLeadCompletionAuthor &&
+      workflowState?.canAct &&
+      workflowState.tokenId,
+  );
+  const waitingOnOtherWorkflowStage = Boolean(
+    activeSubtaskWorkflow && !isAdmin && !workflowState?.canAct,
+  );
+
   if (
     !items.length &&
     !selected &&
     !recovery.error &&
     !facts.error &&
     !proposalId &&
-    !showEmpty
+    !showEmpty &&
+    !activeSubtaskWorkflow
   )
     return null;
   const ordered = proposalId
@@ -270,11 +333,74 @@ export function WorkProposalReview({
       {!!proposalId && facts.loading && !items.length && (
         <Loading label="Loading submission" />
       )}
+      {activeWorkflowCanAct && workflowState?.tokenId && node && (
+        <Card
+          title={workflowState.nodeLabel || "Subtask review stage"}
+          icon={<GitBranch size={16} color={palette.primary} />}
+          style={{ gap: 10 }}
+        >
+          <View style={wfStyles.metaRow}>
+            <ApprovalStageBadgeButton
+              entityType="subtask_submission"
+              entityId={node}
+              entityTitle={entityTitle}
+              workflowState={workflowState}
+              stageLabel="View steps"
+            />
+            {Boolean(workflowState.dueAt) && (
+              <Text style={[wfStyles.dueText, { color: palette.mutedLabel }]}>
+                Due {formatManilaDateTime(workflowState.dueAt)}
+              </Text>
+            )}
+          </View>
+          <WorkflowActionBar
+            tokenId={workflowState.tokenId}
+            instanceId={workflowState.instanceId}
+            mode="decide"
+            canReturn={workflowState.canReturn}
+            canReject={workflowState.canReject && wfCaps.allowRejection}
+            isRequester={isLeadCompletionAuthor}
+            isAdmin={isAdmin}
+            readOnly={readOnly}
+            onCompleted={refresh}
+          />
+        </Card>
+      )}
+      {waitingOnOtherWorkflowStage && workflowState && node && (
+        <Card
+          title="Approval in progress"
+          icon={<GitBranch size={16} color={palette.primary} />}
+          style={{ gap: 8 }}
+        >
+          <Text style={[wfStyles.waitingCopy, { color: palette.text }]}>
+            Currently awaiting{" "}
+            <Text style={{ fontWeight: "700", color: palette.text }}>
+              {workflowState.nodeLabel || "another approval stage"}
+            </Text>
+            {workflowState.currentAssignees &&
+            workflowState.currentAssignees.length > 0
+              ? ` (${workflowState.currentAssignees.join(", ")})`
+              : workflowState.targetRoleLabel
+                ? ` (${workflowState.targetRoleLabel})`
+                : ""}{" "}
+            {workflowState.nextNodeLabel
+              ? `· Next: ${workflowState.nextNodeLabel}`
+              : "before the next review step."}
+          </Text>
+          <ApprovalStageBadgeButton
+            entityType="subtask_submission"
+            entityId={node}
+            entityTitle={entityTitle}
+            workflowState={workflowState}
+          />
+        </Card>
+      )}
       {!!showEmpty &&
         !facts.loading &&
         !facts.error &&
         !items.length &&
-        !proposalId && (
+        !proposalId &&
+        !activeSubtaskWorkflow && (
           <Empty
             kind="files"
             compact
@@ -345,6 +471,11 @@ export function WorkProposalReview({
           )}
           {!!item.decision_note && <Text selectable>{item.decision_note}</Text>}
           {canDecideProposals &&
+            !(
+              activeSubtaskWorkflow &&
+              item.kind === "completion" &&
+              item.submitted_as_lead === true
+            ) &&
             item.canDecide &&
             item.state === "pending" &&
             item.author_id !== actor &&
@@ -843,3 +974,22 @@ export function WorkProposalSheet({
     </Sheet>
   );
 }
+
+const wfStyles = StyleSheet.create({
+  metaRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  dueText: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontVariant: ["tabular-nums"],
+  },
+  waitingCopy: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+});

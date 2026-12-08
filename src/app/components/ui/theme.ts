@@ -1,3 +1,9 @@
+import {
+  formatManilaDate,
+  formatManilaDateTime,
+} from "../../../core/web/app/shared/calendarDisplay";
+import { formatPeso } from "../../../core/web/app/shared/currency";
+
 // Sampled from the user-provided eFlow logo. Keep brand identity separate
 // from status semantics and the accessible dark-mode accent.
 export const brandColors = {
@@ -75,20 +81,22 @@ export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 };
 export const radius = { control: 8, surface: 10, overlay: 14, pill: 999 };
 export const touchTarget = { android: 48, ios: 44 };
 export const type = { title: 26, heading: 19, body: 15, small: 13, tiny: 11 };
-const php = new Intl.NumberFormat("en-PH", {
-  style: "currency",
-  currency: "PHP",
-});
-export const peso = (value: number) => php.format(value || 0);
+const ZONELESS_NOON_RE = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2})?$/;
+
+export const peso = (value: number) => formatPeso(value || 0);
 export const recordedPeso = (value?: number | null) =>
-  value == null || !Number.isFinite(value) ? "—" : php.format(value);
-export const dateLabel = (value?: string | number | null) =>
-  value
-    ? new Date(value).toLocaleDateString("en-PH", {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-      })
-    : "—";
+  value == null || !Number.isFinite(value) ? "—" : formatPeso(value);
+export const dateLabel = (value?: string | number | Date | null) => {
+  if (value == null || value === "") return "—";
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    const zonelessMatch = ZONELESS_NOON_RE.exec(trimmed);
+    if (zonelessMatch) return formatManilaDate(zonelessMatch[1], "—");
+    return formatManilaDate(trimmed, "—");
+  }
+  return formatManilaDate(value, "—");
+};
+export const dateTimeLabel = (value?: string | number | Date | null) =>
+  value == null || value === "" ? "—" : formatManilaDateTime(value, "—");
 export const words = (value: string) =>
   value.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());

@@ -1,4 +1,4 @@
-import { colors, dateLabel } from "../../components/ui/theme";
+import { colors, dateLabel, dateTimeLabel } from "../../components/ui/theme";
 import type { DepartmentReportRow } from "../../../core/web/app/features/reports/types";
 export const reportColumns = [
   ["Work item", "title"],
@@ -22,8 +22,7 @@ export function reportValue(
   if (value === undefined || value === null) return "—";
   if (key === "progress") return `${value}%`;
   if (key === "dueAt") return dateLabel(Number(value));
-  if (key === "eventAt")
-    return new Date(Number(value)).toLocaleString();
+  if (key === "eventAt") return dateTimeLabel(Number(value));
   return String(value);
 }
 export function csvCell(value: unknown) {

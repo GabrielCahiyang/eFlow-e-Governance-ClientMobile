@@ -1,5 +1,6 @@
 // Type declarations extracted from the web presentation module.
 
+
 // ─── Department Capacity & Load ──────────────────────────────────
 interface DeptCapacityItem {
     id: string;

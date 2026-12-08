@@ -14,6 +14,7 @@ import { useFacts } from "../../shared/useFacts";
 import { useAuth } from "../authentication";
 import { useConversationDirectory } from "../communication";
 import { useInboxCounts } from "../notifications/inboxCountsContext";
+import { useHasLeadingWork } from "../personal-work/WorkFeedProvider";
 import { moreDestinations } from "./moreDestinations";
 import {
   MoreAppearanceRow,
@@ -31,6 +32,7 @@ export function MoreScreen({ navigate }: { navigate: Navigate }) {
 
   const chats = useConversationDirectory(profile?.id || "");
   const inbox = useInboxCounts();
+  const hasLeadingWork = useHasLeadingWork();
   const avatar = useFacts(
     "more-avatar:" + profile?.id + ":" + profile?.avatar_path,
     () => getProfileAvatarUrl(profile?.avatar_path),
@@ -47,6 +49,10 @@ export function MoreScreen({ navigate }: { navigate: Navigate }) {
     profile?.role || "",
     can,
     !!profile?.org_id,
+    {
+      hasLeadingWork,
+      isCustomRole: Boolean(customRole || profile?.custom_role_key?.trim()),
+    },
   );
   const workItems = destinations.filter((entry) => entry.group === "Work");
   const commItems = destinations.filter(

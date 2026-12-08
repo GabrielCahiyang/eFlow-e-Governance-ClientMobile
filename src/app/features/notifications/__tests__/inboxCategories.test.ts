@@ -38,6 +38,10 @@ test("every notification lands in exactly one category, with messages first", ()
     [{ type: "comment" }, "messages"],
     [{ type: "assignment", conversationId: "c1" }, "messages"],
     [{ type: "petty_cash_decision" }, "finance"],
+    [{ type: "project_funding_request" }, "finance"],
+    [{ type: "budget_approval" }, "finance"],
+    [{ type: "workflow_approval" }, "work"],
+    [{ type: "project_approval_request" }, "work"],
     [{ type: "status_change", financialRecordType: "settlement_staffing" }, "finance"],
     [{ type: "comment", financialRecordType: "settlement_staffing" }, "messages"],
     [{ type: "collaboration_request" }, "collaboration"],
@@ -69,7 +73,7 @@ test("the server query mirrors each category so paging stays exact", async () =>
   const finance = await requestFor("finance");
   expect(finance.get("conversation_id")).toBe("is.null");
   expect(finance.getAll("or")).toEqual([
-    "(type.like.petty_cash_*,and(financial_record_type.not.is.null,or(type.is.null,type.neq.comment)))",
+    "(type.like.petty_cash_*,type.like.project_funding_*,type.like.budget_*,and(financial_record_type.not.is.null,or(type.is.null,type.neq.comment)))",
   ]);
 
   const collaboration = await requestFor("collaboration");
@@ -99,7 +103,7 @@ test("a filtered next page keeps the category and adds the cursor as a separate 
   );
   const params = new URL(String(mockFetch.mock.calls.at(-1)![0])).searchParams;
   expect(params.getAll("or")).toEqual([
-    "(type.like.petty_cash_*,and(financial_record_type.not.is.null,or(type.is.null,type.neq.comment)))",
+    "(type.like.petty_cash_*,type.like.project_funding_*,type.like.budget_*,and(financial_record_type.not.is.null,or(type.is.null,type.neq.comment)))",
     '(title.ilike."*permit*",message.ilike."*permit*",task_title.ilike."*permit*")',
     `(created_at.lt.${createdAt},and(created_at.eq.${createdAt},id.lt.${id}))`,
   ]);

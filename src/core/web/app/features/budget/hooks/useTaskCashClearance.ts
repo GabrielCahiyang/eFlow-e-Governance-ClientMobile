@@ -1,6 +1,6 @@
-import {nativeWindow as __nativeWindow} from '../../../../../../platform/webRuntime';
+import {nativeWindow as __nativeWindow,nativeDocument as __nativeDocument} from '../../../../../../platform/webRuntime';
 import { useCallback, useEffect, useRef, useState } from "react";
-import { supabase } from "../../../../lib/supabase";
+import { subscribeCashRequestChanges } from '../services/cashRequestUpdates';
 import { fetchTaskCashBlockers } from "../services/taskCashClearanceService";
 import type { TaskCashBlocker } from "../types";
 export function useTaskCashClearance(taskId: string) {
@@ -34,15 +34,14 @@ export function useTaskCashClearance(taskId: string) {
         void refresh();
         const onFocus = () => { void refresh(); };
         __nativeWindow.addEventListener("focus", onFocus);
-        // Each mounted reviewer owns a fresh channel; never append handlers to an
-        // already-subscribed channel shared with another funding card.
-        const channel = supabase.channel(`task-cash-clearance:${taskId}:${crypto.randomUUID()}`)
-            .on("postgres_changes", { event: "*", schema: "public", table: "petty_cash_requests", filter: `task_id=eq.${taskId}` }, onFocus)
-            .subscribe();
+        const fallback = __nativeWindow.setInterval(() => { if (__nativeDocument.visibilityState !== "hidden")
+            onFocus(); }, 60000);
+        const unsubscribe = subscribeCashRequestChanges(taskId, onFocus);
         return () => {
             generation.current += 1;
             __nativeWindow.removeEventListener("focus", onFocus);
-            void supabase.removeChannel(channel);
+            __nativeWindow.clearInterval(fallback);
+            unsubscribe();
         };
     }, [refresh, taskId]);
     return {

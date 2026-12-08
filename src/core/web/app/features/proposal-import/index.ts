@@ -10,9 +10,19 @@ export { applySourceBudgetAssignments } from './services/sourceBudget';
 
 export type { SourceBudget } from './services/sourceBudget';
 
-export { extractPartSections } from './services/decomposition/textAnalysis';
+export { extractPartSections, extractExplicitSubtasks, generateTemplateSubtasks, mergeSuggestedSubtasks } from './services/decomposition/textAnalysis';
+
+export { enrichPdfSourceTasks, enrichPdfSourceTasksWithMetadata } from './services/decomposition/pdfSourceEnrichment';
 
 export type {
+  AuthorizedProjectBudgetContext,
+  AuthorizedProjectFundingSource,
+  PdfBudgetAllocationProposal,
+  PdfEnrichmentProjectContext,
+} from './services/decomposition/pdfSourceEnrichment';
+
+export type {
+  ProposalImportOptions,
   ProposalDecompositionBudgetLine,
   ProposalDecompositionActivity,
   ProposalDecompositionProgram,

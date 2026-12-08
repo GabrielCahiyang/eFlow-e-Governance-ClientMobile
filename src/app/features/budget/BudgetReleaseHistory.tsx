@@ -1,10 +1,8 @@
 import { Pressable, StyleSheet, View } from "react-native";
 import Calendar from "lucide-react-native/icons/calendar";
-import Check from "lucide-react-native/icons/check";
 import ChevronLeft from "lucide-react-native/icons/chevron-left";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
-import X from "lucide-react-native/icons/x";
 import { Text } from "../../components/ui/Typography";
 import { useAppearance, useTheme } from "../../components/ui/Appearance";
 import { budgetVersionChanges } from "../../../core/web/app/features/budget/selectors/budgetVersions";
@@ -15,39 +13,21 @@ import {
   DetailGroup,
   Empty,
   ErrorState,
-  Field,
   LabelValue,
   Loading,
   Notice,
-  Row,
-  Sheet,
   Status,
   dateLabel,
   peso,
   withOpacity,
 } from "../../components/ui";
-import { useAction } from "../../shared/useAction";
-import { formDraftKey, useRetainedDraft } from "../../shared/formDraftMemory";
 import { useFacts } from "../../shared/useFacts";
 import { PublicMessageError } from "../../shared/userMessages";
-import { nativeWindow } from "../../../platform/webRuntime";
 import { supabase } from "../../../platform/supabase";
 import { getPhilippineCalendarDate } from "../../../core/web/app/shared/calendarDates";
 import { workDateLabel } from "../../../core/web/app/shared/workCalendar";
-import {
-  confirmOfficeBudgetRelease,
-  fetchBudgetSections,
-} from "../../../core/web/app/features/budget/services/budgetSectionService";
+import { fetchBudgetSections } from "../../../core/web/app/features/budget/services/budgetSectionService";
 import { useOfficeFinanceUpdates } from "./useOfficeFinanceUpdates";
-
-type ReleaseTarget = {
-  account: string;
-  release: string;
-  title: string;
-  date: string;
-  amount: number;
-  version: number;
-};
 
 async function loadSchedule(office: string, year: number) {
   const [sections, summary] = await Promise.all([
@@ -63,10 +43,6 @@ async function loadSchedule(office: string, year: number) {
     throw new PublicMessageError(
       "Could not verify this Office and fiscal year.",
     );
-  const canConfirm =
-    budget?.status === "locked" &&
-    "canConfirmBudgetReleases" in sections &&
-    sections.canConfirmBudgetReleases === true;
   const releases = sections.sections
     .filter(
       (account) =>
@@ -91,7 +67,6 @@ async function loadSchedule(office: string, year: number) {
       sections.releaseScheduleAvailable === true,
     version: sections.sectionsVersion,
     versions: sections.budgetVersions ?? [],
-    canConfirm,
     releases,
   };
 }
@@ -100,12 +75,11 @@ export function BudgetReleaseHistory({
   actor,
   office,
   year,
-  onChanged,
 }: {
   actor: string;
   office: string;
   year: number;
-  onChanged: () => Promise<unknown>;
+  onChanged?: () => Promise<unknown>;
 }) {
   const facts = useFacts(
     JSON.stringify(["office-budget-releases", actor, office, year]),
@@ -113,7 +87,6 @@ export function BudgetReleaseHistory({
   );
   const reload = useCallback(() => facts.refresh(), [facts.refresh]);
   useOfficeFinanceUpdates(office, year, true, reload);
-  const [target, setTarget] = useState<ReleaseTarget>();
   const palette = useTheme();
   const { isDark } = useAppearance();
   const insetBg = isDark ? withOpacity(palette.background, 0.72) : "#f7f9fd";
@@ -122,89 +95,8 @@ export function BudgetReleaseHistory({
     () => Number(getPhilippineCalendarDate().slice(5, 7)) - 1,
   );
   const [day, setDay] = useState("");
-  const action = useAction();
-  const [draft, updateDraft, clearDraft] = useRetainedDraft(
-    formDraftKey(
-      actor,
-      "budget-release-confirm:" +
-        office +
-        ":" +
-        year +
-        ":" +
-        (target ? target.account + ":" + target.release : "none"),
-    ),
-    !!target,
-    () => ({ reference: "" }), { restoreOnOpen: false },
-  );
-  const reference = draft.reference;
   const data = facts.error ? undefined : facts.data;
   const today = getPhilippineCalendarDate();
-  const closeTarget = () => {
-    if (action.busy) return;
-    action.clear();
-    setTarget(undefined);
-  };
-
-  const submit = () =>
-    action.run(async () => {
-      if (!target || !reference.trim()) return;
-      const session = await supabase.auth.getSession();
-      if (session.error || session.data.session?.user.id !== actor)
-        throw new PublicMessageError(
-          "Sign in with the same account to continue.",
-        );
-      const latest = await loadSchedule(office, year);
-      const match = latest.releases.find(
-        ({ account, release }) =>
-          account === target.account && release.id === target.release,
-      );
-      if (!latest.canConfirm || !match)
-        throw new PublicMessageError(
-          "This release is no longer available to confirm.",
-        );
-      if (match.release.status === "pending") {
-        if (
-          match.release.date > getPhilippineCalendarDate() ||
-          match.release.date !== target.date ||
-          match.release.amount !== target.amount ||
-          latest.version !== target.version
-        ) {
-          await reload();
-          setTarget(undefined);
-          throw new PublicMessageError(
-            "The release schedule changed. Open the latest release to confirm it.",
-          );
-        }
-        try {
-          await confirmOfficeBudgetRelease(
-            target.account,
-            target.release,
-            target.version,
-            reference,
-          );
-        } catch (error) {
-          const verified = await loadSchedule(office, year).catch(
-            () => undefined,
-          );
-          if (
-            !verified?.releases.some(
-              ({ account, release }) =>
-                account === target.account &&
-                release.id === target.release &&
-                release.status === "confirmed",
-            )
-          )
-            throw error;
-        }
-      }
-      clearDraft();
-      setTarget(undefined);
-      nativeWindow.dispatchEvent({
-        type: "eflow:finance-updated",
-        detail: { orgId: office, fiscalYear: year },
-      });
-      await Promise.all([reload(), onChanged()]).catch(() => {});
-    }, "Budget availability updated.");
 
   const versions = [...(data?.versions ?? [])].sort(
     (a, b) => b.version - a.version,
@@ -218,11 +110,11 @@ export function BudgetReleaseHistory({
   const visible = rows.filter(({ release }) =>
     day ? release.date === day : release.date.startsWith(prefix),
   );
-  const monthLabel = monthDate.toLocaleDateString("en-PH", {
+  const monthLabel = new Intl.DateTimeFormat("en-PH", {
     month: "long",
     year: "numeric",
-    timeZone: "UTC",
-  });
+    timeZone: "Asia/Manila",
+  }).format(new Date(`${prefix}-01T00:00:00+08:00`));
 
   return (
     <>
@@ -397,11 +289,6 @@ export function BudgetReleaseHistory({
           </View>
         )}
 
-        {!!action.notice && <Notice tone="success">{action.notice}</Notice>}
-        {!target && !!action.error && (
-          <ErrorState context="action" error={action.error} />
-        )}
-
         {facts.error ? (
           <ErrorState error={facts.error} retry={() => void reload()} />
         ) : !data ? (
@@ -481,31 +368,6 @@ export function BudgetReleaseHistory({
                       </DetailGroup>
                     )}
 
-                  {data.canConfirm &&
-                    release.status === "pending" &&
-                    release.date <= today && (
-                      <View style={s.releaseActionRow}>
-                        <Button
-                          compact
-                          variant="outline"
-                          disabled={facts.loading}
-                          icon={<Check size={14} color={palette.primary} />}
-                          onPress={() => {
-                            action.clear();
-                            setTarget({
-                              account,
-                              release: release.id,
-                              title,
-                              date: release.date,
-                              amount: release.amount,
-                              version: data.version,
-                            });
-                          }}
-                        >
-                          Confirm availability
-                        </Button>
-                      </View>
-                    )}
                 </View>
               );
             })}
@@ -519,61 +381,9 @@ export function BudgetReleaseHistory({
         )}
 
         <Notice tone="neutral">
-          Scheduled amounts become available on their release date.
+          In a locked budget, each scheduled amount becomes available on its
+          release date (Philippine time).
         </Notice>
-
-        {target && (
-          <Sheet
-            open
-            title="Confirm budget availability"
-            description={target.title}
-            busy={action.busy}
-            onClose={closeTarget}
-            footer={
-              <Row>
-                <Button
-                  variant="outline"
-                  disabled={action.busy}
-                  icon={<X size={15} color={palette.primary} />}
-                  onPress={closeTarget}
-                >
-                  Cancel confirmation
-                </Button>
-                <Button
-                  busy={action.busy}
-                  disabled={!reference.trim()}
-                  icon={<Check size={15} color={palette.onPrimary} />}
-                  onPress={() => void submit()}
-                >
-                  Confirm availability
-                </Button>
-              </Row>
-            }
-          >
-            <DetailGroup>
-              <LabelValue label="Account" value={target.title} />
-              <LabelValue
-                label="Scheduled date"
-                value={workDateLabel(target.date, "Asia/Manila")}
-              />
-              <LabelValue label="Amount" value={peso(target.amount)} />
-            </DetailGroup>
-            <Notice tone="neutral">
-              This makes budget available for commitments.
-            </Notice>
-            <Field
-              label="Reference or note"
-              value={reference}
-              onChangeText={(next) => updateDraft({ reference: next })}
-              maxLength={1000}
-              editable={!action.busy}
-              multiline
-            />
-            {!!action.error && (
-              <ErrorState context="action" error={action.error} />
-            )}
-          </Sheet>
-        )}
       </Card>
 
       {!!latest && (

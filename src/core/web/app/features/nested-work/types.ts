@@ -33,25 +33,25 @@ export interface WorkScheduleBounds {
  projectStart?:string|null;projectDue?:string|null;taskStart?:string|null;taskDue?:string|null;
 }
 export interface WorkNode {
- start_date?: string | null;
+
  custom_status_id?: string | null;
  blocker?:string|null;
- priority?:'low'|'medium'|'high'|'urgent'|null;
+ priority?:'low'|'medium'|'high';
  dependency_ids?:string[]|null;
  can_edit_dependencies?:boolean;
  restricted_dependency_count?:number|null;
  pending_dependency_count?:number|null;
- started_at?:string|null;
- effective_status?:WorkNode['status']|null;
  id:string;task_id:string;parent_subtask_id:string|null;lead_id:string|null;title:string;
  assigned_to_ids:string[];sibling_order:number;position?:number;depth:number;due_date:string|null;
+ start_date?:string|null;started_at?:string|null;effective_status?:WorkNode['status'];
  is_standalone:boolean;status:'todo'|'in_progress'|'for_review'|'changes_requested'|'completed';percent_complete:number;
  can_manage:boolean;can_appoint:boolean;can_order:boolean;can_work:boolean;can_review:boolean;current_reviewer?:string|null;
  capabilities?:WorkCapabilityMap<NodeWorkAction>;
+ detail_edit?:{version:1;task_id:string;node_id:string;updated_at:string|null;started:boolean;details:boolean;due:boolean;planning:boolean}|null;
 }
 export interface WorkTreeSnapshot {
  supportsSubtaskDependencies?:boolean;
- root:{subtask_staffing_locked?:boolean;status?:string;project_status?:string|null;blocker?:string|null;id:string;project:string;office:string|null;lead:string|null;kind:'office'|'personal';open:boolean;due:string|null;people:string[];scheduleBounds?:WorkScheduleBounds;capabilities?:WorkCapabilityMap<RootWorkAction>;scheduling?:{version:number;today:string}|null};
+ root:{subtask_staffing_locked?:boolean;project_lead_id?:string|null;status?:string;project_status?:string;blocker?:string|null;id:string;project:string;office:string|null;lead:string|null;kind:'office'|'personal';open:boolean;due:string|null;people:string[];scheduleBounds?:WorkScheduleBounds;capabilities?:WorkCapabilityMap<RootWorkAction>;scheduling?:{version:number;today:string}};
  revision:number;can_manage:boolean;can_transfer:boolean;nodes:WorkNode[];people:WorkPerson[];leaf_total:number;leaf_completed:number;
 }
 export type WorkCommand='create'|'staff'|'edit'|'move'|'delete'|'order'|'contributors'|'root_lead'|'progress'|'submit'|'review';
@@ -66,7 +66,7 @@ export interface WorkTreeController {
 /** For create/order, nodeId is the parent; undefined means the root (parent:null).
  * The command owner builds requests from the complete snapshot, never visible rows.
  */
-export type WorkHierarchyAction=WorkCommand|'open'|'activity';
+export type WorkHierarchyAction=WorkCommand|'open'|'activity'|'evidence'|'funding'|'files';
 export interface WorkImpact {
  root_id:string;expected_revision:number;current_revision:number;command:WorkCommand;allowed:boolean;
  blocker_codes:WorkCapabilityReasonCode[];selected_count:number;descendant_count:number;affected_appointment_count:number;

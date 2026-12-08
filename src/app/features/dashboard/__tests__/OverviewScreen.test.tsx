@@ -109,8 +109,30 @@ jest.mock("../../projects/subscriptions", () => ({
   netProjectUpdates: () => () => {},
 }));
 let mockInboxUpdates: any[] = [];
+let mockPendingWorkflows: any[] = [];
 jest.mock("../../notifications/inboxUpdates", () => ({
   fetchInboxUpdatePage: async () => ({ items: mockInboxUpdates }),
+}));
+jest.mock(
+  "../../../../core/web/app/features/workflows/services/workflowService",
+  () => ({
+    WORKFLOWS_CHANGED_EVENT: "eflow:workflows-changed",
+    fetchMyPendingWorkflowApprovals: async () => mockPendingWorkflows,
+    fetchMySubmittedWorkflowInstances: async () => [],
+  }),
+);
+jest.mock("../../../shared/postgresChannel", () => ({
+  createPostgresChannel: () => ({
+    on() {
+      return this;
+    },
+    subscribe() {
+      return this;
+    },
+  }),
+}));
+jest.mock("../../../../platform/supabase", () => ({
+  supabase: { removeChannel: jest.fn(async () => "ok") },
 }));
 
 test("Head Home displays exactly three Office projects with consistent totals and no lifecycle label", async () => {
@@ -574,3 +596,53 @@ test.each(["head", "member"] as const)(
     ).toBe(0);
   },
 );
+
+test("Head and Member Home display pending workflow approvals and navigate to target record", async () => {
+  mockPendingWorkflows = [
+    {
+      tokenId: "tok-proj-1",
+      instanceId: "inst-proj-1",
+      blueprintId: "bp-1",
+      workflowKey: "project_opening_approval",
+      workflowName: "Project Opening Approval",
+      versionId: "v1",
+      versionNumber: 1,
+      entityType: "project_opening",
+      entityId: "proj-open-1",
+      entityTitle: "Drainage Rehab Phase 2",
+      originOfficeId: "office",
+      officeName: "Planning Office",
+      requesterId: "other-user",
+      requesterName: "Ana Santos",
+      nodeId: "n1",
+      nodeLabel: "Office Head Sign-off",
+      targetRoleKey: "head",
+      targetRoleLabel: "Office Head",
+      approvalPolicy: "any_one",
+      approvalsRecorded: 0,
+      approvalsRequired: 1,
+      contextSnapshot: {},
+      enteredAt: "2026-11-18T01:00:00Z",
+      dueAt: null,
+      canReturn: true,
+      canReject: true,
+    },
+  ];
+  try {
+    mockRole = "head";
+    const headNav = jest.fn();
+    const headView = await render(<OverviewScreen navigate={headNav} />);
+    expect(await headView.findByText("Drainage Rehab Phase 2")).toBeOnTheScreen();
+    await fireEvent.press(headView.getByText("Drainage Rehab Phase 2"));
+    expect(headNav).toHaveBeenCalledWith({ name: "project", id: "proj-open-1" });
+    await headView.unmount();
+
+    mockRole = "member";
+    const memberNav = jest.fn();
+    const memberView = await render(<OverviewScreen navigate={memberNav} />);
+    expect(await memberView.findByText("Pending approvals")).toBeOnTheScreen();
+    expect(memberView.getByText("Drainage Rehab Phase 2")).toBeOnTheScreen();
+  } finally {
+    mockPendingWorkflows = [];
+  }
+});

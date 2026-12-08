@@ -1,6 +1,5 @@
 import type {NodeWorkAction,RootWorkAction,WorkActionAvailability,WorkCapabilityContext,WorkCapabilityReasonCode,WorkTreeSnapshot} from '../types';
 import {isAssignedSubtaskParticipant} from './participation';
-export {isAssignedSubtaskParticipant};
 
 const reasons:Record<WorkCapabilityReasonCode|'capability_unavailable',string>={
  access_unavailable:'Your current access to this work could not be verified. Reload the work.',
@@ -64,6 +63,45 @@ function actionEntry(map:unknown,action:NodeWorkAction):WorkActionAvailability {
  return deny('capability_unavailable');
 }
 
+export interface SubtaskPlanningBlockOptions {
+ projectStatus?:string|null;
+ projectLeadId?:string|null;
+ actorRole?:string|null;
+}
+
+/**
+ * In office projects, Project Leads and Office Heads who are not the appointed
+ * Task Lead cannot create/edit/delete/reorder subtasks or staff subtask teams.
+ * Subtask planning stays the responsibility of the Task Lead.
+ */
+export function isTaskSubtaskPlanningBlocked(options:{
+ isOfficeProject:boolean;
+ projectStatus?:string|null;
+ projectLeadId?:string|null;
+ taskLeadId?:string|null;
+ actorId?:string|null;
+ actorRole?:string|null;
+}):boolean {
+ if(!options.isOfficeProject||!options.actorId)return false;
+ if(options.taskLeadId===options.actorId)return false;
+ return Boolean(options.projectLeadId)&&options.projectLeadId===options.actorId||options.actorRole==='head';
+}
+
+export function isProjectLeadSubtaskPlanningBlocked(
+ tree:{root:{kind:'office'|'personal';lead:string|null;project_status?:string|null;project_lead_id?:string|null}},
+ actorId?:string|null,
+ options?:SubtaskPlanningBlockOptions,
+):boolean {
+ return isTaskSubtaskPlanningBlocked({
+  isOfficeProject:tree.root.kind==='office',
+  projectStatus:options?.projectStatus??tree.root.project_status,
+  projectLeadId:options?.projectLeadId??tree.root.project_lead_id,
+  taskLeadId:tree.root.lead,
+  actorId,
+  actorRole:options?.actorRole,
+ });
+}
+
 export function selectRootWorkCapability(snapshot:WorkTreeSnapshot|undefined,action:RootWorkAction,context:WorkCapabilityContext):WorkActionAvailability {
  const blocked=currentSnapshot(snapshot,context);
  if(blocked)return blocked;
@@ -79,11 +117,10 @@ export function selectNodeWorkCapability(snapshot:WorkTreeSnapshot|undefined,nod
  if(matches.length!==1||matches[0].task_id!==context.rootId)return deny('capability_unavailable');
  const result=actionEntry(matches[0].capabilities,action);
  if(result.allowed&&snapshot!.root.kind==='office'&&action==='delete'){
-  if(!context.actorId||snapshot!.root.lead!==context.actorId)return deny('branch_denied');
-  if(matches[0].status!=='todo'||!!matches[0].started_at||Number(matches[0].percent_complete||0)!==0)return deny('lifecycle_blocked');
+  if(snapshot!.root.lead!==context.actorId)return deny('branch_denied');
+  if(matches[0].status!=='todo'||!!matches[0].started_at||matches[0].percent_complete!==0)return deny('lifecycle_blocked');
  }
  if(result.allowed&&snapshot!.root.kind==='office'&&(action==='execute'||action==='submit')&&!isAssignedSubtaskParticipant(matches[0],context.actorId))return deny('branch_denied');
- if(result.allowed&&snapshot!.root.subtask_staffing_locked===true&&(action==='appoint_lead'||action==='manage_contributors'))return deny('active_subtask_staffing_locked');
  if(result.allowed&&context.executionBlocked&&(action==='execute'||action==='submit'))return deny('project_on_hold');
  return result;
 }

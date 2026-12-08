@@ -1,5 +1,6 @@
+import { createElement } from 'react';
 
-export {acceptProjectInvitation,createProjectGuest,validateProjectInvitation,designateSponsor} from './services/projectInvitationService';
+export {acceptProjectInvitation,createProjectGuest,validateProjectInvitation,designateSponsor,completeProjectOnboarding} from './services/projectInvitationService';
 
 export type {ProjectInvitation} from './types';
 

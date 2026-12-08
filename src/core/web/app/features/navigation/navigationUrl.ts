@@ -8,6 +8,7 @@ export const NAVIGATION_PAGE_QUERY = "page";
 const SECTION_PATHS: Record<string, string> = {
     personal_work: "my-work",
     inbox: "inbox",
+    messages: "messages",
     dashboard: "overview",
     command: "command-center",
     projects: "projects",
@@ -83,6 +84,10 @@ function getSectionFromPath(pathname: string, candidates: NavigationCandidate[])
         return undefined;
     if (segment === SECTION_PATHS.settings)
         return "settings";
+    if (segment === SECTION_PATHS.messages)
+        return "messages";
+    if (segment === SECTION_PATHS.announcements)
+        return "announcements";
     if (segment === "department-budget" &&
         candidates.some((candidate) => candidate.id === "budget"))
         return "budget";
@@ -102,6 +107,10 @@ function getPageFromUrl(url: URL): string | undefined {
         undefined);
 }
 function getValidPage(role: string, section: string, requestedPage: string | undefined, getInitialPage: (section: string) => string | undefined): string | undefined {
+    if (section === 'messages')
+        return 'Messages';
+    if (section === 'announcements')
+        return 'Announcements';
     if (section === "users")
         return resolveSupportPage(section, requestedPage);
     if (section !== "users" &&
@@ -140,17 +149,17 @@ export function readNavigationLocation(role: string, getInitialPage: (section: s
     const url = new URL(__nativeWindow.location.href);
     if (role === "admin") {
         const legacySupport: Record<string, string> = {
-            organization: "All Users",
+            organization: "People & Accounts",
             audit: "Account Audit",
-            "system-settings": "System Settings",
+            "system-settings": "System & Maintenance",
             "data-tools": "Backup & Export",
-            permissions: "Role Defaults",
+            permissions: "Roles & Access",
         };
         const supportPage = legacySupport[url.pathname.split("/").filter(Boolean)[0] || ""];
         if (supportPage)
             return {
                 section: "users",
-                page: supportPage === "System Settings"
+                page: supportPage === "System & Maintenance"
                     ? resolveSupportPage("administration", getPageFromUrl(url))
                     : supportPage,
             };

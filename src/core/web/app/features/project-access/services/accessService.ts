@@ -45,4 +45,10 @@ catch (error) {
 } }
 export async function saveSelection(office: string, users: string[], fingerprint: string, request: string) { const receipt = await rpc('r9_select_members', { p_office: office, p_users: users, p_fingerprint: fingerprint, p_request: request }); if (!Array.isArray(receipt))
     throw new Error('Missing selection receipt. Retry the original request.'); notifyAccessChanged(); }
+export async function saveSelectionWithEditors(office: string, users: string[], editors: string[], fingerprint: string, request: string) {
+    const receipt = await rpc('save_project_team_edit_access', { p_office: office, p_users: users, p_editors: editors, p_fingerprint: fingerprint, p_request: request });
+    if (!Array.isArray(receipt))
+        throw new Error('Missing project team receipt. Retry the original save.');
+    notifyAccessChanged();
+}
 export function shareUrl(id: string) { const url = new URL('/project-share', (process.env.EXPO_PUBLIC_WEB_ORIGIN || '')); url.searchParams.set('grant', id); return url.href; }

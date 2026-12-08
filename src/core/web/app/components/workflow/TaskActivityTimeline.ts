@@ -1,6 +1,8 @@
 // Type declarations extracted from the web presentation module.
 import type {ProgressUpdate} from "../../services/taskDiscussionService";
 import type {ProjectFileEvent} from '../../features/project-files';
+import type {TaskActivity} from '../../features/tasks';
+
 interface SystemEvent {
     id: string;
     fromStatus?: string;
@@ -17,6 +19,10 @@ type TimelineItem = {
     kind: "progress";
     at: number;
     data: ProgressUpdate;
+} | {
+    kind: "task";
+    at: number;
+    data: TaskActivity;
 } | {
     kind: "file";
     at: number;

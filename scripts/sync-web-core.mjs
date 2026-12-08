@@ -54,7 +54,7 @@ for (const file of files) {
             .filter(
               (d) =>
                 d.initializer &&
-                /lazyFeature\(|createContext\(/.test(
+                /lazyFeature\(|createContext\(|createElement\(/.test(
                   d.initializer.getText(ast),
                 ),
             )
@@ -62,31 +62,103 @@ for (const file of files) {
         ),
     );
     text = ast.statements
-      .filter((s) => {
+      .flatMap((s) => {
         if (ts.isImportDeclaration(s)) {
           const spec = s.moduleSpecifier.text;
           const p = spec.startsWith(".") ? resolve(file, spec) : undefined;
-          return (
+          const keep =
             s.importClause?.isTypeOnly ||
-            ((!p || p.endsWith(".ts")) && !spec.includes("lazyFeature"))
-          );
+            ((!p || p.endsWith(".ts")) && !spec.includes("lazyFeature"));
+          return keep ? [s.getFullText(ast)] : [];
         }
         if (ts.isExportDeclaration(s) && s.moduleSpecifier) {
           const spec = s.moduleSpecifier.text;
-          if (spec.includes("/hooks/") || spec.startsWith("./hooks/"))
-            return false;
+          if (
+            spec.includes("/hooks/") ||
+            spec.startsWith("./hooks/") ||
+            /^\.\/use[A-Z]/.test(spec)
+          ) {
+            if (s.isTypeOnly) return [s.getFullText(ast)];
+            if (s.exportClause && ts.isNamedExports(s.exportClause)) {
+              const typeOnly = s.exportClause.elements.filter(
+                (e) => e.isTypeOnly,
+              );
+              if (typeOnly.length) {
+                const items = typeOnly
+                  .map((e) => {
+                    const orig = e.propertyName
+                      ? `${e.propertyName.text} as `
+                      : "";
+                    return `${orig}${e.name.text}`;
+                  })
+                  .join(", ");
+                return [
+                  `export type { ${items} } from ${s.moduleSpecifier.getText(ast)};`,
+                ];
+              }
+            }
+            return [];
+          }
           const p = spec.startsWith(".") ? resolve(file, spec) : undefined;
-          return !p || p.endsWith(".ts");
+          if (!p || p.endsWith(".ts")) return [s.getFullText(ast)];
+          if (
+            p.endsWith(".tsx") &&
+            s.exportClause &&
+            ts.isNamedExports(s.exportClause)
+          ) {
+            const tsxAst = ts.createSourceFile(
+              p,
+              fs.readFileSync(p, "utf8"),
+              ts.ScriptTarget.Latest,
+              true,
+              ts.ScriptKind.TSX,
+            );
+            const errorClasses = new Set(
+              tsxAst.statements
+                .filter(
+                  (n) =>
+                    ts.isClassDeclaration(n) &&
+                    n.name &&
+                    n.heritageClauses?.some((h) =>
+                      h.types.some(
+                        (t) => t.expression.getText(tsxAst) === "Error",
+                      ),
+                    ),
+                )
+                .map((n) => n.name.text),
+            );
+            const kept = s.exportClause.elements.filter(
+              (e) =>
+                s.isTypeOnly ||
+                e.isTypeOnly ||
+                errorClasses.has((e.propertyName || e.name).text),
+            );
+            if (!kept.length) return [];
+            const prefix = s.isTypeOnly ? "export type" : "export";
+            const items = kept
+              .map((e) => {
+                const typeTag = !s.isTypeOnly && e.isTypeOnly ? "type " : "";
+                const orig = e.propertyName ? `${e.propertyName.text} as ` : "";
+                return `${typeTag}${orig}${e.name.text}`;
+              })
+              .join(", ");
+            return [
+              `${prefix} { ${items} } from ${s.moduleSpecifier.getText(ast)};`,
+            ];
+          }
+          return [];
         }
         if (
           ts.isVariableStatement(s) &&
           s.declarationList.declarations.some(
             (d) =>
               d.initializer &&
-              /lazyFeature\(|createContext\(/.test(d.initializer.getText(ast)),
+              /lazyFeature\(|createContext\(|createElement\(/.test(
+                d.initializer.getText(ast),
+              ),
           )
         )
-          return false;
+          return [];
         if (
           ts.isExportDeclaration(s) &&
           !s.moduleSpecifier &&
@@ -96,10 +168,9 @@ for (const file of files) {
             removed.has((e.propertyName || e.name).text),
           )
         )
-          return false;
-        return !ts.isExpressionStatement(s);
+          return [];
+        return !ts.isExpressionStatement(s) ? [s.getFullText(ast)] : [];
       })
-      .map((s) => s.getFullText(ast))
       .join("\n");
   }
   text = text
@@ -146,12 +217,15 @@ for (const file of files) {
 }
 // Type-only dependencies on presentation models are extracted without their UI.
 const copied = new Set(manifest.map((m) => m.native));
-for (const file of requested.length ? [] : files) {
+const queue = requested.length ? [] : [...files];
+for (let qi = 0; qi < queue.length; qi += 1) {
+  const file = queue[qi];
   const ast = ts.createSourceFile(
     file,
     fs.readFileSync(file, "utf8"),
     ts.ScriptTarget.Latest,
     true,
+    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
   for (const s of ast.statements) {
     if (
@@ -160,6 +234,20 @@ for (const file of requested.length ? [] : files) {
       !s.moduleSpecifier.text.startsWith(".")
     )
       continue;
+    if (file.endsWith(".tsx")) {
+      const hasTypeRef =
+        (ts.isImportDeclaration(s) &&
+          (s.importClause?.isTypeOnly ||
+            (s.importClause?.namedBindings &&
+              ts.isNamedImports(s.importClause.namedBindings) &&
+              s.importClause.namedBindings.elements.some((e) => e.isTypeOnly)))) ||
+        (ts.isExportDeclaration(s) &&
+          (s.isTypeOnly ||
+            (s.exportClause &&
+              ts.isNamedExports(s.exportClause) &&
+              s.exportClause.elements.some((e) => e.isTypeOnly))));
+      if (!hasTypeRef) continue;
+    }
     const resolved = resolve(file, s.moduleSpecifier.text);
     if (!resolved?.endsWith(".tsx")) continue;
     const rel = path
@@ -180,7 +268,12 @@ for (const file of requested.length ? [] : files) {
         ts.isInterfaceDeclaration(n) ||
         ts.isTypeAliasDeclaration(n) ||
         ts.isEnumDeclaration(n) ||
-        (ts.isImportDeclaration(n) && n.importClause?.isTypeOnly),
+        (ts.isClassDeclaration(n) &&
+          n.heritageClauses?.some((h) =>
+            h.types.some((t) => t.expression.getText(a) === "Error"),
+          )) ||
+        (ts.isImportDeclaration(n) && n.importClause?.isTypeOnly) ||
+        (ts.isExportDeclaration(n) && n.isTypeOnly),
     );
     const mixedTypes = a.statements
       .filter(ts.isImportDeclaration)
@@ -195,6 +288,18 @@ for (const file of requested.length ? [] : files) {
               )
           : [],
       );
+    const mixedExports = a.statements
+      .filter((n) => ts.isExportDeclaration(n) && !n.isTypeOnly)
+      .flatMap((n) =>
+        n.exportClause && ts.isNamedExports(n.exportClause)
+          ? n.exportClause.elements
+              .filter((e) => e.isTypeOnly)
+              .map(
+                (e) =>
+                  `export type {${e.propertyName ? e.propertyName.text + " as " : ""}${e.name.text}}${n.moduleSpecifier ? ` from ${n.moduleSpecifier.getText(a)}` : ""};`,
+              )
+          : [],
+      );
     const dest = path.join(target, rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(
@@ -202,11 +307,14 @@ for (const file of requested.length ? [] : files) {
       "// Type declarations extracted from the web presentation module.\n" +
         mixedTypes.join("\n") +
         "\n" +
+        mixedExports.join("\n") +
+        "\n" +
         declarations
           .map((n) => printer.printNode(ts.EmitHint.Unspecified, n, a))
           .join("\n"),
     );
     copied.add(rel);
+    queue.push(resolved);
   }
 }
 fs.mkdirSync(path.join(root, "docs"), { recursive: true });

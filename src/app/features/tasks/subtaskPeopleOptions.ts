@@ -3,10 +3,12 @@ import type {
   WorkNode,
   WorkTreeSnapshot,
 } from "../../../core/web/app/features/nested-work/types";
+import type { MemberWorkloadSummary } from "../../../core/web/app/features/workload/types";
 import {
   eligibleWorkPeople,
   resolveWorkPersonName,
 } from "../../../core/web/app/features/nested-work/selectors/people";
+import { workloadOptionDescription } from "./WorkloadOverloadCard";
 
 /** Order the authorized directory for presentation only; never expand membership or authority. */
 export function subtaskPeopleOptions(
@@ -14,6 +16,7 @@ export function subtaskPeopleOptions(
   node: WorkNode | undefined,
   retainedIds: readonly string[],
   excludedId?: string,
+  workloadByUserId?: ReadonlyMap<string, MemberWorkloadSummary>,
 ): Option[] {
   const parent = node?.parent_subtask_id
     ? data.nodes.find((item) => item.id === node.parent_subtask_id)
@@ -34,6 +37,7 @@ export function subtaskPeopleOptions(
   const options = eligible.map((person): Option => ({
     value: person.id,
     label: person.name,
+    description: workloadOptionDescription(workloadByUserId?.get(person.id)),
     group: parentTeam.has(person.id)
       ? groups[0]
       : taskTeam.has(person.id)

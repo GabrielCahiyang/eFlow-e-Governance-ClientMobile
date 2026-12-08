@@ -6,7 +6,13 @@ import {
   waitFor,
 } from "@testing-library/react-native";
 import { WorkProposalReview, WorkProposalSheet } from "../WorkProposalSheet";
+import { ToastProvider } from "../../../components/ui/Toast";
 import { clearAllFormDrafts } from "../../../shared/formDraftMemory";
+import {
+  advanceWorkflowToken,
+  fetchActiveEntityStates,
+  fetchEntityApprovalJourney,
+} from "../../../../core/web/app/features/workflows/services/workflowService";
 import { saveSharedWork } from "../../../shared/sharedWorkRequest";
 import { draftStore } from "../../../../platform/draftStore";
 import { confirmAction } from "../../../shared/confirm";
@@ -62,8 +68,25 @@ jest.mock("../EvidenceAttachment", () => ({
   },
 }));
 
+jest.mock(
+  "../../../../core/web/app/features/workflows/services/workflowService",
+  () => ({
+    WORKFLOWS_CHANGED_EVENT: "eflow:workflows-changed",
+    fetchActiveEntityStates: jest.fn(async () => ({})),
+    fetchEntityApprovalJourney: jest.fn(async () => null),
+    advanceWorkflowToken: jest.fn(),
+    resubmitWorkflowInstance: jest.fn(),
+  }),
+);
 jest.mock("../../../../platform/supabase", () => ({
-  supabase: { from: jest.fn() },
+  supabase: {
+    from: jest.fn(),
+    channel: () => {
+      const ch = { on: () => ch, subscribe: () => ch };
+      return ch;
+    },
+    removeChannel: async () => "ok",
+  },
 }));
 
 const baseProposal = (overrides: Partial<WorkProposal> = {}): WorkProposal => ({
@@ -88,6 +111,8 @@ const baseProposal = (overrides: Partial<WorkProposal> = {}): WorkProposal => ({
 
 beforeEach(() => {
   clearAllFormDrafts();
+  jest.mocked(fetchActiveEntityStates).mockResolvedValue({});
+  jest.mocked(fetchEntityApprovalJourney).mockResolvedValue(null);
   jest.clearAllMocks();
   jest.mocked(draftStore.get).mockResolvedValue(undefined);
 });
@@ -661,4 +686,199 @@ test("WorkProposalReview displays blocker on proposal and opens Review note for 
     p_approve: false,
     p_note: "Attach revised sketch",
   });
+});
+
+test("WorkProposalReview renders dynamic subtask_submission WorkflowActionBar when token canAct and suppresses duplicate legacy decision", async () => {
+  jest.mocked(fetchWorkProposals).mockResolvedValue({
+    items: [
+      baseProposal({
+        id: "prop-lead",
+        node_id: "node-7",
+        kind: "completion",
+        submitted_as_lead: true,
+        author_id: "sub-lead-1",
+        reviewer_id: "task-lead-1",
+        canDecide: true,
+      }),
+    ],
+    canProposeProgress: false,
+    canProposeCompletion: false,
+  });
+  jest.mocked(fetchActiveEntityStates).mockResolvedValue({
+    "node-7": {
+      instanceId: "inst-sub-7",
+      workflowKey: "subtask_review_flow",
+      workflowName: "Subtask Output Review",
+      instanceStatus: "in_progress",
+      tokenId: "tok-sub-1",
+      nodeId: "n1",
+      nodeLabel: "Nearest Lead Review",
+      targetRoleKey: "nearest_lead",
+      targetRoleLabel: "Nearest Work Lead",
+      approvalPolicy: "any_one",
+      approvalsRecorded: 0,
+      approvalsRequired: 1,
+      dueAt: "2026-11-22T02:00:00Z",
+      canAct: true,
+      canReturn: true,
+      canReject: false,
+      currentStepIndex: 1,
+      totalSteps: 2,
+      completedSteps: 0,
+      currentAssignees: ["Custom Role Officer"],
+      nextNodeLabel: "Office Head Seal",
+      nextRoleLabel: "Office Head",
+      nextAssignees: ["Marco Reyes"],
+    },
+  });
+  jest.mocked(advanceWorkflowToken).mockResolvedValue({
+    instanceId: "inst-sub-7",
+    status: "in_progress",
+  });
+  const onSaved = jest.fn(async () => {});
+
+  await render(
+    <ToastProvider>
+      <WorkProposalReview
+        actor="custom-approver"
+        root="task-1"
+        node="node-7"
+        entityTitle="Install Cable Tray"
+        officeSubtask
+        canDecideProposals={false}
+        onSaved={onSaved}
+      />
+    </ToastProvider>,
+  );
+
+  expect(await screen.findByText("Nearest Lead Review")).toBeOnTheScreen();
+  expect(screen.getByText("Stage 1/2 · Nearest Lead Review")).toBeOnTheScreen();
+  // Legacy m7_decide_work button is suppressed while dynamic workflow owns lead completion
+  expect(screen.queryByRole("button", { name: "Approve work" })).toBeNull();
+
+  await fireEvent.press(screen.getByRole("button", { name: "Approve" }));
+
+  await waitFor(() =>
+    expect(advanceWorkflowToken).toHaveBeenCalledWith(
+      "tok-sub-1",
+      "approve",
+      "",
+    ),
+  );
+  expect(
+    await screen.findByText("Stage approved — forwarded to next approver."),
+  ).toBeOnTheScreen();
+  expect(onSaved).toHaveBeenCalledTimes(1);
+});
+
+test("WorkProposalReview shows read-only waiting status when subtask_submission awaits another stage", async () => {
+  jest.mocked(fetchWorkProposals).mockResolvedValue({
+    items: [
+      baseProposal({
+        id: "prop-lead-2",
+        node_id: "node-8",
+        kind: "completion",
+        submitted_as_lead: true,
+        author_id: "sub-lead-1",
+        canDecide: true,
+      }),
+    ],
+    canProposeProgress: false,
+    canProposeCompletion: false,
+  });
+  jest.mocked(fetchActiveEntityStates).mockResolvedValue({
+    "node-8": {
+      instanceId: "inst-sub-8",
+      workflowKey: "subtask_review_flow",
+      workflowName: "Subtask Output Review",
+      instanceStatus: "in_progress",
+      tokenId: null,
+      nodeId: "n2",
+      nodeLabel: "Office Head Seal",
+      targetRoleKey: "head",
+      targetRoleLabel: "Office Head",
+      approvalPolicy: "any_one",
+      approvalsRecorded: 0,
+      approvalsRequired: 1,
+      dueAt: null,
+      canAct: false,
+      canReturn: false,
+      canReject: false,
+      currentStepIndex: 2,
+      totalSteps: 2,
+      completedSteps: 1,
+      currentAssignees: ["Marco Reyes"],
+      nextNodeLabel: null,
+      nextRoleLabel: null,
+      nextAssignees: [],
+    },
+  });
+
+  await render(
+    <WorkProposalReview
+      actor="task-lead-1"
+      root="task-1"
+      node="node-8"
+      entityTitle="Install Cable Tray"
+      officeSubtask
+      canDecideProposals
+      onSaved={async () => {}}
+    />,
+  );
+
+  expect(await screen.findByText("Approval in progress")).toBeOnTheScreen();
+  expect(
+    screen.getByText(/Currently awaiting Office Head Seal \(Marco Reyes\)/),
+  ).toBeOnTheScreen();
+  expect(screen.queryByRole("button", { name: "Approve work" })).toBeNull();
+});
+
+test("m7_decide_work receipt check accepts multi-stage Stage-1 handoff when reviewer_id forwards to Stage 2", async () => {
+  const proposal = baseProposal({
+    id: "prop-ms",
+    node_id: "node-9",
+    kind: "completion",
+    submitted_as_lead: false,
+    author_id: "member-1",
+    reviewer_id: "lead-1",
+    canDecide: true,
+  });
+  jest.mocked(fetchWorkProposals).mockResolvedValue({
+    items: [proposal],
+    canProposeProgress: false,
+    canProposeCompletion: false,
+  });
+  jest
+    .mocked(saveSharedWork)
+    .mockImplementationOnce(async (_actor, _scope, _rpc, _req, check) => {
+      const forwarded = {
+        ...proposal,
+        state: "pending" as const,
+        reviewer_id: "head-stage-2",
+      };
+      expect(check(forwarded)).toBe(true);
+      return forwarded as never;
+    });
+
+  await render(
+    <ToastProvider>
+      <WorkProposalReview
+        actor="lead-1"
+        root="task-1"
+        node="node-9"
+        canDecideProposals
+        onSaved={async () => {}}
+      />
+    </ToastProvider>,
+  );
+
+  await fireEvent.press(
+    await screen.findByRole("button", { name: "Approve work" }),
+  );
+  const sheetButtons = screen.getAllByRole("button", { name: "Approve work" });
+  await fireEvent.press(sheetButtons[sheetButtons.length - 1]);
+
+  expect(
+    await screen.findByText("Stage approved — forwarded to next approver."),
+  ).toBeOnTheScreen();
 });

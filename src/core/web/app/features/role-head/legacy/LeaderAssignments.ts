@@ -1,5 +1,6 @@
 // Type declarations extracted from the web presentation module.
 import type {RosterMember} from "./TeamAssignments";
+
 type LeaderRole = {
     id: string;
     title: string;

@@ -11,6 +11,31 @@ export {
 } from "./services/aiGatewayService";
 
 export {
+  AiQuotaExhaustedError,
+  AiRateLimitedError,
+  AiProviderConfigError,
+  AiUpstreamUnavailableError,
+  isAiQuotaError,
+  isAiRateLimitError,
+  isAiProviderConfigError,
+  isAiUpstreamUnavailableError,
+  isNonRetryableAiError,
+  isLocalUnavailableError,
+  getActiveAiProviderConfig,
+  getGeminiCascadeChain,
+  invalidateAiProviderConfigCache,
+  readGeminiQuotaSnapshot,
+  invokeGeminiEdge,
+  runWithAiProvider,
+  type ActiveAiProviderConfig,
+  type AiProviderId,
+  type GeminiErrorCode,
+  type GeminiErrorDetail,
+  type GeminiQuotaSnapshot,
+  type LocalRunContext,
+} from "./services/geminiEdgeClient";
+
+export {
   AI_RESTARTING_MESSAGE,
   AiServiceUnavailableError,
   isAiServiceUnavailableError,

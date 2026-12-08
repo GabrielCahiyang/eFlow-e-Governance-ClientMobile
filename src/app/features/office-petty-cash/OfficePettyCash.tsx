@@ -1,29 +1,25 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import { createLiveRefreshController } from "../../shared/liveUpdates";
 import Banknote from "lucide-react-native/icons/banknote";
-import Check from "lucide-react-native/icons/check";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
+import Clock3 from "lucide-react-native/icons/clock-3";
 import Coins from "lucide-react-native/icons/coins";
 import FileText from "lucide-react-native/icons/file-text";
+import GitBranch from "lucide-react-native/icons/git-branch";
 import Plus from "lucide-react-native/icons/plus";
-import Receipt from "lucide-react-native/icons/receipt";
-import ShieldCheck from "lucide-react-native/icons/shield-check";
-import Upload from "lucide-react-native/icons/upload";
+import ReceiptIcon from "lucide-react-native/icons/receipt";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
+import Users from "lucide-react-native/icons/users";
 import Wallet from "lucide-react-native/icons/wallet";
-import X from "lucide-react-native/icons/x";
 import {
   Button,
   Card,
   Empty,
-  DateField,
   ErrorState,
-  Field,
   Loading,
   Notice,
   Row,
-  Sheet,
   Status,
   peso,
   withOpacity,
@@ -34,61 +30,94 @@ import { useAuth } from "../authentication";
 import { useFacts } from "../../shared/useFacts";
 import { useToast } from "../../components/ui/Toast";
 import { useAction } from "../../shared/useAction";
-import { formDraftKey, useRetainedDraft } from "../../shared/formDraftMemory";
+import { createLiveRefreshController } from "../../shared/liveUpdates";
 import {
   PublicMessageError,
   isDeterministicRejection,
 } from "../../shared/userMessages";
-import { supabase } from "../../../platform/supabase";
-import { chooseFiles, openFileUrl } from "../../../platform/files";
-import { draftStore } from "../../../platform/draftStore";
-import { getPhilippineCalendarDate } from "../../../core/web/app/shared/calendarDates";
-import { isAppointedOfficeHead } from "../../../core/web/app/shared/officeAuthority";
 import { useAccountActionAccess } from "../../shared/AccountActionAccess";
+import { supabase } from "../../../platform/supabase";
+import { openFileUrl } from "../../../platform/files";
+import { draftStore } from "../../../platform/draftStore";
+import { nativeWindow } from "../../../platform/webRuntime";
+import { isAppointedOfficeHead } from "../../../core/web/app/shared/officeAuthority";
+import { isAdminRole } from "../../../core/web/app/shared/roles";
+import {
+  formatManilaDate,
+  formatManilaDateTime,
+} from "../../../core/web/app/shared/calendarDisplay";
+import {
+  formatPeso,
+  gtCentavos,
+  toCentavos,
+  fromCentavos,
+} from "../../../core/web/app/shared/currency";
+import {
+  OFFICE_PETTY_CASH_CEILING,
+  OFFICE_PETTY_LIQUIDATION_DUE_DAYS,
+  OFFICE_PETTY_RECEIPT_LIMIT,
+  computeReturnedAmount,
+  getLiquidationDueStatus,
+} from "../../../core/web/app/features/office-petty-cash/validation/officeCashValidation";
+import type {
+  OfficeCashCommand,
+  OfficeCashRequest,
+  OfficeCashSnapshot,
+  PettyAction,
+} from "../../../core/web/app/features/office-petty-cash/types";
+import {
+  WORKFLOWS_CHANGED_EVENT,
+  advanceWorkflowToken,
+} from "../../../core/web/app/features/workflows/services/workflowService";
+import { getWorkflowEntityCapabilities } from "../../../core/web/app/features/workflows/types";
+import {
+  ApprovalJourneyStrip,
+  ApprovalStageBadgeButton,
+  WorkflowActionBar,
+  broadcastWorkflowDomainRefresh,
+  useWorkflowStates,
+} from "../workflows";
+import {
+  OfficePettyCashSheet,
+  PETTY_CASH_ACTION_LABELS,
+  pettyCashActionIcon,
+} from "./OfficePettyCashSheet";
 
-const labels = {
-  request: "Request petty cash",
-  replenish: "Replenish fund",
-  approve: "Approve request",
-  reject: "Reject request",
-  cancel: "Cancel request",
-  release: "Record cash release",
-  receipts: "Submit receipts",
-  endorse: "Endorse receipts",
-  return_receipts: "Return receipts",
-  settle: "Settle petty cash",
+type ActionSpec = {
+  kind: PettyAction;
+  label: string;
+  accessibilityLabel: string;
+  primary?: boolean;
+  returnOnly?: boolean;
 };
-type Kind = keyof typeof labels;
-type Receipt = {
-  vendor: string;
-  number: string;
-  date: string;
-  amount: string;
-  path: string;
-};
-type Request = {
-  id: string;
-  requester: string;
-  requesterName: string;
-  purpose: string;
-  amount: number;
-  spent: number;
-  status: string;
-  receipts: Omit<Receipt, "amount">[];
-  canSettle?: boolean;
-  settlementBlocked?: boolean;
-  headNotified?: boolean;
-};
-type Snapshot = {
-  available: number;
-  reserved: number;
-  outstanding: number;
-  replenishable: number;
-  requests: Request[];
-};
-type Command = { key: string; action: Kind; data: Record<string, unknown> };
-const money = (s: string) => (/^\d+(?:\.\d{1,2})?$/.test(s) ? Number(s) : 0);
-const formats = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+
+function formatPettyCashSuccessToast(cmd: OfficeCashCommand): string {
+  if (
+    cmd.action === "receipts" &&
+    Array.isArray(cmd.data.receipts) &&
+    cmd.data.receipts.length === 0
+  ) {
+    return "Unused cash return submitted — Accounting notified.";
+  }
+  if (cmd.action === "settle" && cmd.data.returnReference) {
+    return "Cash return confirmed & settled.";
+  }
+  const map: Record<PettyAction, string> = {
+    request: "Petty cash request submitted.",
+    replenish: "Petty cash fund replenished.",
+    approve: "Petty cash request approved.",
+    reject: "Petty cash request rejected.",
+    cancel: "Petty cash request cancelled.",
+    release: "Petty cash release recorded.",
+    receipts: "Receipts submitted.",
+    endorse: "Receipts endorsed.",
+    return_receipts: "Receipts returned.",
+    acknowledge_return: "Cash return acknowledged.",
+    approve_return: "Cash return approved.",
+    settle: "Petty cash settled.",
+  };
+  return map[cmd.action];
+}
 
 export function OfficePettyCash({
   office,
@@ -97,20 +126,33 @@ export function OfficePettyCash({
   office: string;
   requestId?: string;
 }) {
-  const { profile, organization } = useAuth();
+  const { profile, organization, can } = useAuth();
   const palette = useTheme();
   const { isDark } = useAppearance();
   const [filter, setFilter] = useState<"all" | "action" | "mine">("all");
   const assertAccess = useAccountActionAccess();
   const actor = profile?.id || "";
+  const isAdmin = isAdminRole(profile?.role);
   const ownOffice = profile?.org_id === office;
+  const hasPerm = useCallback(
+    (permission: string) =>
+      !isAdmin && typeof can === "function" && can(permission),
+    [can, isAdmin],
+  );
   const head =
+    !isAdmin &&
     ownOffice &&
     isAppointedOfficeHead(profile, organization ? [organization] : []);
   const accounting =
+    !isAdmin &&
     ownOffice &&
-    profile?.role === "accounting_staff" &&
-    profile.is_active !== false;
+    profile?.is_active !== false &&
+    (profile?.role === "accounting_staff" ||
+      (Boolean(profile?.custom_role_key?.trim()) &&
+        (hasPerm("navigation.accounting_releases") ||
+          hasPerm("accounting.release_cash") ||
+          hasPerm("accounting.settle_liquidation"))));
+
   const scope = "office-petty-cash:" + office;
   const facts = useFacts(
     scope + ":" + actor,
@@ -119,73 +161,199 @@ export function OfficePettyCash({
         p_office: office,
       });
       if (error) throw error;
-      return data as Snapshot;
+      return data as OfficeCashSnapshot;
     },
     !!office && !!actor,
   );
   const recovery = useFacts(
     scope + ":recovery:" + actor,
-    () => draftStore.get<Command>(actor, scope),
+    () => draftStore.get<OfficeCashCommand>(actor, scope),
     !!office && !!actor,
   );
-  useEffect(() => {
-    if (!office || !actor) return;
-    const live = createLiveRefreshController({
-      onRefresh: () => void facts.refresh(),
-    });
-    return () => live.dispose();
-  }, [office, actor, facts.refresh]);
-  const { toast } = useToast();
-  const action = useAction();
-  const viewReceipt = (path: string) =>
-    void action.run(async () => {
-      const opened = await openFileUrl(async () => {
-        const { data, error } = await supabase.storage
-          .from("office-petty-receipts")
-          .createSignedUrl(path, 60);
-        if (error) throw error;
-        if (!data?.signedUrl)
-          throw new PublicMessageError("This receipt is unavailable.");
-        return data.signedUrl;
-      });
-      if (!opened)
-        throw new PublicMessageError(
-          "Allow pop-ups for eFlow in your browser, then tap the receipt again.",
-        );
-    });
-  const [edit, setEdit] = useState<{ kind: Kind; request?: Request }>();
+
   const data = facts.error ? undefined : facts.data;
   const ready =
     !!data && !facts.loading && !recovery.loading && !recovery.error;
   const pending = recovery.data;
-  const [draft, updateDraft, clearDraft] = useRetainedDraft(
-    formDraftKey(
-      actor,
-      "office-petty:" +
-        office +
-        ":" +
-        (edit ? edit.kind + ":" + (edit.request?.id ?? "office") : "none"),
-    ),
-    !!edit && !pending,
-    () => ({
-      amount: "",
-      reference: "",
-      date: getPhilippineCalendarDate(),
-      receipts: [] as Receipt[],
-    }),
+
+  const trackableIds = useMemo(
+    () =>
+      (data?.requests ?? [])
+        .filter((item) => item.status === "pending" || item.status === "approved")
+        .map((item) => item.id),
+    [data?.requests],
   );
-  const { amount, reference, date, receipts } = draft;
-  const start = (kind: Kind, request?: Request) => {
+  const workflowStates = useWorkflowStates(
+    "office_petty_cash",
+    trackableIds,
+    Boolean(data && trackableIds.length > 0),
+  );
+  const wfCaps = getWorkflowEntityCapabilities("office_petty_cash");
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([facts.refresh(), workflowStates.refresh()]);
+  }, [facts.refresh, workflowStates.refresh]);
+
+  useEffect(() => {
+    if (!office || !actor) return;
+    const live = createLiveRefreshController({
+      onRefresh: () => void refreshAll(),
+    });
+    const schedule = live.schedule;
+    nativeWindow.addEventListener("eflow:office-petty", schedule);
+    nativeWindow.addEventListener(WORKFLOWS_CHANGED_EVENT, schedule);
+    return () => {
+      live.dispose();
+      nativeWindow.removeEventListener("eflow:office-petty", schedule);
+      nativeWindow.removeEventListener(WORKFLOWS_CHANGED_EVENT, schedule);
+    };
+  }, [office, actor, refreshAll]);
+
+  const { toast } = useToast();
+  const action = useAction();
+
+  const viewReceipt = (path: string) =>
+    void action.run(async () => {
+      const opened = await openFileUrl(async () => {
+        const { data: signed, error } = await supabase.storage
+          .from("office-petty-receipts")
+          .createSignedUrl(path, 60);
+        if (error) throw error;
+        if (!signed?.signedUrl)
+          throw new PublicMessageError("This receipt is unavailable.");
+        return signed.signedUrl;
+      });
+      if (!opened) {
+        throw new PublicMessageError(
+          "Allow pop-ups for eFlow in your browser, then tap the receipt again.",
+        );
+      }
+    });
+
+  const [edit, setEdit] = useState<{
+    kind: PettyAction;
+    request?: OfficeCashRequest;
+    returnOnly?: boolean;
+  }>();
+
+  const start = (
+    kind: PettyAction,
+    request?: OfficeCashRequest,
+    options?: { returnOnly?: boolean },
+  ) => {
     action.clear();
-    setEdit({ kind, request });
+    setEdit({ kind, request, returnOnly: options?.returnOnly });
   };
-  const update = (i: number, fields: Partial<Receipt>) =>
-    updateDraft((old) => ({
-      ...old,
-      receipts: old.receipts.map((r, j) => (i === j ? { ...r, ...fields } : r)),
-    }));
-  async function execute(cmd: Command) {
+
+  const ceiling =
+    data?.ceiling !== undefined &&
+    Number.isFinite(data.ceiling) &&
+    data.ceiling > 0
+      ? data.ceiling
+      : OFFICE_PETTY_CASH_CEILING;
+  const receiptLimit =
+    data?.receiptLimit !== undefined &&
+    Number.isFinite(data.receiptLimit) &&
+    data.receiptLimit > 0
+      ? data.receiptLimit
+      : OFFICE_PETTY_RECEIPT_LIMIT;
+  const allowReceiptOverride = Boolean(data?.allowReceiptOverride);
+  const liquidationDueDays =
+    data?.liquidationDueDays !== undefined &&
+    Number.isFinite(data.liquidationDueDays) &&
+    data.liquidationDueDays > 0
+      ? Math.round(data.liquidationDueDays)
+      : OFFICE_PETTY_LIQUIDATION_DUE_DAYS;
+
+  const canReplenish =
+    !isAdmin &&
+    ownOffice &&
+    (data?.canReplenish ?? (hasPerm("accounting.release_cash") || accounting));
+
+  const canReleaseRequest = (r: OfficeCashRequest) =>
+    !isAdmin &&
+    r.status === "approved" &&
+    (r.canRelease ??
+      data?.canReleaseAny ??
+      (hasPerm("accounting.release_cash") || accounting));
+
+  const canEndorseReceipts = (r: OfficeCashRequest) =>
+    !isAdmin &&
+    actor !== r.requester &&
+    r.status === "receipt_review" &&
+    (head || hasPerm("navigation.department_budgets"));
+
+  const canStandardSettle = (r: OfficeCashRequest) =>
+    !isAdmin &&
+    actor !== r.requester &&
+    r.status === "receipt_approved" &&
+    (r.canSettle === true ||
+      (r.canSettle === undefined &&
+        (hasPerm("accounting.settle_liquidation") || accounting)));
+
+  const canHeadFallbackSettle = (r: OfficeCashRequest) =>
+    !isAdmin &&
+    actor !== r.requester &&
+    r.status === "receipt_approved" &&
+    r.headCanSettle === true;
+
+  const getWorkflowMeta = (r: OfficeCashRequest) => {
+    const wf = workflowStates.states[r.id] ?? null;
+    const hasActiveWorkflow = Boolean(
+      r.status === "pending" && wf && wf.instanceStatus === "in_progress",
+    );
+    const canActOnWorkflow = Boolean(
+      hasActiveWorkflow &&
+        !isAdmin &&
+        actor !== r.requester &&
+        wf?.canAct &&
+        wf?.tokenId,
+    );
+    const canApproveViaLegacyOrSnapshot =
+      !hasActiveWorkflow &&
+      !workflowStates.loading &&
+      !isAdmin &&
+      actor !== r.requester &&
+      r.status === "pending" &&
+      (r.canApproveWorkflow ?? head);
+    return {
+      wf,
+      hasActiveWorkflow,
+      canActOnWorkflow,
+      canApproveViaLegacyOrSnapshot,
+    };
+  };
+
+  async function execute(cmd: OfficeCashCommand, clearDraft: () => void) {
     assertAccess(actor);
+    const targetRequest =
+      edit?.request ||
+      data?.requests.find((item) => item.id === cmd.data.request);
+    const useWorkflowToken =
+      (cmd.action === "approve" || cmd.action === "reject") &&
+      Boolean(targetRequest?.workflowTokenId);
+
+    if (useWorkflowToken && targetRequest?.workflowTokenId) {
+      const remarks = String(cmd.data.reference || "").trim();
+      await advanceWorkflowToken(
+        targetRequest.workflowTokenId,
+        cmd.action === "approve" ? "approve" : "reject",
+        remarks,
+      );
+      clearDraft();
+      await draftStore.remove(actor, scope);
+      toast(
+        formatPettyCashSuccessToast(cmd),
+        cmd.action === "reject" ? "warning" : "success",
+      );
+      setEdit(undefined);
+      broadcastWorkflowDomainRefresh();
+      nativeWindow.dispatchEvent({ type: "eflow:office-petty" });
+      await recovery.refresh();
+      await refreshAll();
+      return;
+    }
+
     await draftStore.set(actor, scope, cmd);
     assertAccess(actor);
     const { error } = await supabase.rpc("office_petty_cash_command", {
@@ -201,133 +369,40 @@ export function OfficePettyCash({
           (/^[0-9A-Z]{5}$/.test(error.code || "") &&
             !error.code.startsWith("08") &&
             error.code !== "57014"))
-      )
+      ) {
         await draftStore.remove(actor, scope);
+      }
       await recovery.refresh();
       throw Object.assign(new Error(error.message), { code: error.code });
     }
     clearDraft();
     await draftStore.remove(actor, scope);
-    const pettyCashSuccessMessages: Record<Kind, string> = {
-      request: "Petty cash request submitted.",
-      replenish: "Petty cash fund replenished.",
-      approve: "Petty cash request approved.",
-      reject: "Petty cash request rejected.",
-      cancel: "Petty cash request cancelled.",
-      release: "Petty cash release recorded.",
-      receipts: "Receipts submitted.",
-      endorse: "Receipts endorsed.",
-      return_receipts: "Receipts returned.",
-      settle: "Petty cash settled.",
-    };
-    toast(pettyCashSuccessMessages[cmd.action], "success");
+    toast(
+      formatPettyCashSuccessToast(cmd),
+      ["reject", "return_receipts"].includes(cmd.action)
+        ? "warning"
+        : "success",
+    );
     setEdit(undefined);
+    broadcastWorkflowDomainRefresh();
+    nativeWindow.dispatchEvent({ type: "eflow:office-petty" });
     await recovery.refresh();
-    await facts.refresh();
+    await refreshAll();
   }
-  function save() {
-    void action.run(async () => {
-      if (pending) return execute(pending);
-      if (!edit || !data || !ready)
-        throw new PublicMessageError("Refresh to verify Office petty cash access.");
-      const { kind, request } = edit;
-      if (!reference.trim() || !date || date > getPhilippineCalendarDate())
-        throw new PublicMessageError("Enter a purpose or reference and a valid date.");
-      const value = money(amount);
-      if (
-        (kind === "request" || kind === "replenish") &&
-        (!Number.isFinite(value) ||
-          value <= 0 ||
-          value > (kind === "request" ? data.available : data.replenishable))
-      )
-        throw new PublicMessageError("Enter an amount within the available office balance.");
-      const items = receipts.map((r) => ({ ...r, amount: money(r.amount) }));
-      if (
-        kind === "receipts" &&
-        (items.some(
-          (r) =>
-            !r.vendor.trim() ||
-            !r.number.trim() ||
-            !r.path ||
-            !r.date ||
-            r.date > date ||
-            r.amount <= 0 ||
-            r.amount > 5000,
-        ) ||
-          items.reduce((n, r) => n + Math.round(r.amount * 100), 0) >
-            Math.round((request?.amount || 0) * 100))
-      )
-        throw new PublicMessageError(
-          "Check the receipt details, attachments and the ₱5,000 per-receipt limit.",
-        );
-      await execute({
-        key: crypto.randomUUID(),
-        action: kind,
-        data: {
-          request: request?.id,
-          amount: value,
-          reference: reference.trim(),
-          date,
-          receipts: items,
-        },
-      });
-    }, "Office petty cash updated.");
-  }
-  const primaryKinds = new Set<Kind>(["approve", "release", "endorse", "settle"]);
-  const compactLabels: Record<Kind, string> = {
-    request: "Request cash",
-    replenish: "Replenish",
-    approve: "Approve",
-    reject: "Reject",
-    cancel: "Cancel request",
-    release: "Record release",
-    receipts: "Submit receipts",
-    endorse: "Endorse",
-    return_receipts: "Return",
-    settle: "Settle",
-  };
-  const commandIcon = (kind: Kind, color: string) => {
-    switch (kind) {
-      case "approve":
-      case "settle":
-        return <Check size={12.5} color={color} />;
-      case "release":
-      case "replenish":
-        return <Banknote size={12.5} color={color} />;
-      case "endorse":
-        return <ShieldCheck size={12.5} color={color} />;
-      case "receipts":
-        return <Upload size={12.5} color={color} />;
-      case "request":
-        return <Plus size={12.5} color={color} />;
-      default:
-        return <X size={12.5} color={color} />;
-    }
-  };
-  const commandButton = (kind: Kind, r: Request) => {
-    const isPrimary = primaryKinds.has(kind);
-    const iconColor = isPrimary ? palette.onPrimary : palette.primary;
+
+  const needsActorAction = (r: OfficeCashRequest) => {
+    const { canActOnWorkflow, canApproveViaLegacyOrSnapshot } =
+      getWorkflowMeta(r);
     return (
-      <Button
-        key={kind}
-        compact
-        variant={isPrimary ? "primary" : "outline"}
-        icon={commandIcon(kind, iconColor)}
-        accessibilityLabel={`${labels[kind]} for ${r.purpose}`}
-        onPress={() => start(kind, r)}
-      >
-        {compactLabels[kind]}
-      </Button>
+      canActOnWorkflow ||
+      canApproveViaLegacyOrSnapshot ||
+      canReleaseRequest(r) ||
+      canEndorseReceipts(r) ||
+      canStandardSettle(r) ||
+      canHeadFallbackSettle(r) ||
+      (actor === r.requester && r.status === "released")
     );
   };
-  const needsActorAction = (r: Request) =>
-    (head &&
-      actor !== r.requester &&
-      (r.status === "pending" || r.status === "receipt_review")) ||
-    (accounting &&
-      (r.status === "approved" ||
-        (r.canSettle === true && r.status === "receipt_approved"))) ||
-    (actor === r.requester && r.status === "released");
 
   const scopedRequests = (data?.requests ?? []).filter(
     (r) => !requestId || r.id === requestId,
@@ -344,19 +419,105 @@ export function OfficePettyCash({
             : true,
       );
 
-  const rowCommands = (r: Request): Kind[] => {
+  const rowActionSpecs = (r: OfficeCashRequest): ActionSpec[] => {
     if (pending || !ready) return [];
-    const list: Kind[] = [];
-    if (actor === r.requester && ["pending", "approved"].includes(r.status))
-      list.push("cancel");
-    if (head && actor !== r.requester && r.status === "pending")
-      list.push("approve", "reject");
-    if (accounting && r.status === "approved") list.push("release");
-    if (actor === r.requester && r.status === "released") list.push("receipts");
-    if (head && actor !== r.requester && r.status === "receipt_review")
-      list.push("endorse", "return_receipts");
-    if (accounting && r.canSettle === true && r.status === "receipt_approved")
-      list.push("settle");
+    const list: ActionSpec[] = [];
+    const { hasActiveWorkflow, canApproveViaLegacyOrSnapshot } =
+      getWorkflowMeta(r);
+    const returned = computeReturnedAmount(r);
+    const hasAssignedAmountField = r.assignedAmount !== undefined;
+    const assignedAmount = Number(r.assignedAmount ?? 0);
+    const hasAssignedWork = hasAssignedAmountField
+      ? gtCentavos(assignedAmount, 0)
+      : true;
+
+    if (actor === r.requester && ["pending", "approved"].includes(r.status)) {
+      list.push({
+        kind: "cancel",
+        label: "Cancel request",
+        accessibilityLabel: `${PETTY_CASH_ACTION_LABELS.cancel} for ${r.purpose}`,
+      });
+    }
+    if (!hasActiveWorkflow && canApproveViaLegacyOrSnapshot) {
+      list.push(
+        {
+          kind: "approve",
+          label: "Approve",
+          accessibilityLabel: `${PETTY_CASH_ACTION_LABELS.approve} for ${r.purpose}`,
+          primary: true,
+        },
+        {
+          kind: "reject",
+          label: "Reject",
+          accessibilityLabel: `${PETTY_CASH_ACTION_LABELS.reject} for ${r.purpose}`,
+        },
+      );
+    }
+    if (canReleaseRequest(r)) {
+      list.push({
+        kind: "release",
+        label: "Record release",
+        accessibilityLabel: `${PETTY_CASH_ACTION_LABELS.release} for ${r.purpose}`,
+        primary: true,
+      });
+    }
+    if (actor === r.requester && r.status === "released") {
+      if (hasAssignedWork) {
+        list.push({
+          kind: "receipts",
+          label: "Submit receipts",
+          accessibilityLabel: `${PETTY_CASH_ACTION_LABELS.receipts} for ${r.purpose}`,
+        });
+        if (r.receipts.length === 0 && !(r.assignmentReceipts?.length)) {
+          list.push({
+            kind: "receipts",
+            label: "Return unused cash",
+            accessibilityLabel: `Return unused cash for ${r.purpose}`,
+            returnOnly: true,
+          });
+        }
+      } else {
+        list.push({
+          kind: "receipts",
+          label: "Return unused cash",
+          accessibilityLabel: `Return unused cash for ${r.purpose}`,
+          primary: true,
+          returnOnly: true,
+        });
+      }
+    }
+    if (canEndorseReceipts(r)) {
+      list.push(
+        {
+          kind: "endorse",
+          label: "Endorse",
+          accessibilityLabel: `${PETTY_CASH_ACTION_LABELS.endorse} for ${r.purpose}`,
+          primary: true,
+        },
+        {
+          kind: "return_receipts",
+          label: "Return",
+          accessibilityLabel: `${PETTY_CASH_ACTION_LABELS.return_receipts} for ${r.purpose}`,
+        },
+      );
+    }
+    if (canStandardSettle(r)) {
+      list.push({
+        kind: "settle",
+        label: gtCentavos(returned, 0) ? "Confirm return & settle" : "Settle",
+        accessibilityLabel: `${PETTY_CASH_ACTION_LABELS.settle} for ${r.purpose}`,
+        primary: true,
+      });
+    } else if (canHeadFallbackSettle(r)) {
+      list.push({
+        kind: "settle",
+        label: gtCentavos(returned, 0)
+          ? "Confirm return & settle (Head fallback)"
+          : "Settle (Head fallback)",
+        accessibilityLabel: `Settle petty cash (Head fallback) for ${r.purpose}`,
+        primary: true,
+      });
+    }
     return list;
   };
 
@@ -393,7 +554,7 @@ export function OfficePettyCash({
             <View>
               <Text style={s.heroEyebrow}>Office revolving fund</Text>
               <Text style={s.heroSub}>
-                ₱30,000 starting · ₱5,000/receipt · Separate from project budgets
+                {`${formatPeso(ceiling)} cap · ${formatPeso(receiptLimit)}/receipt${allowReceiptOverride ? " (override allowed)" : ""} · ${liquidationDueDays}-day window · Separate from project budgets`}
               </Text>
             </View>
             <View style={s.heroPods}>
@@ -427,7 +588,7 @@ export function OfficePettyCash({
                   Outstanding {peso(data.outstanding)}
                 </Text>
               </View>
-              {accounting && (
+              {canReplenish && (
                 <View style={s.heroMicroPill}>
                   <Text style={s.heroMicroText}>
                     Can replenish {peso(data.replenishable)}
@@ -437,7 +598,7 @@ export function OfficePettyCash({
             </View>
           </LinearGradient>
 
-          {!requestId && !pending && ready && ownOffice && (
+          {!requestId && !pending && ready && ownOffice && !isAdmin && (
             <View style={s.topActions}>
               <Button
                 style={s.topActionBtn}
@@ -446,7 +607,7 @@ export function OfficePettyCash({
               >
                 Request cash
               </Button>
-              {accounting && data.replenishable > 0 && (
+              {canReplenish && data.replenishable > 0 && (
                 <Button
                   variant="outline"
                   style={s.topActionBtn}
@@ -515,7 +676,7 @@ export function OfficePettyCash({
           ) : (
             <Card
               title="Fund requests"
-              icon={<Receipt size={16} color={palette.primary} />}
+              icon={<ReceiptIcon size={16} color={palette.primary} />}
               badge={`${visibleRequests.length} ${visibleRequests.length === 1 ? "item" : "items"}`}
             >
               {visibleRequests.length === 0 ? (
@@ -543,7 +704,58 @@ export function OfficePettyCash({
                   ]}
                 >
                   {visibleRequests.map((r, index) => {
-                    const cmds = rowCommands(r);
+                    const specs = rowActionSpecs(r);
+                    const { wf, hasActiveWorkflow, canActOnWorkflow } =
+                      getWorkflowMeta(r);
+                    const hasReceiptsSubmitted = [
+                      "receipt_review",
+                      "receipt_approved",
+                      "settled",
+                    ].includes(r.status);
+                    const spent = Number(r.spent ?? 0);
+                    const returned = computeReturnedAmount(r);
+                    const hasAssignedAmountField = r.assignedAmount !== undefined;
+                    const assignedAmount = Number(r.assignedAmount ?? 0);
+                    const hasAssignedWork = hasAssignedAmountField
+                      ? gtCentavos(assignedAmount, 0)
+                      : false;
+                    const unassignedAmount = fromCentavos(
+                      Math.max(
+                        0,
+                        toCentavos(r.amount) - toCentavos(assignedAmount),
+                      ),
+                    );
+                    const dueStatus =
+                      r.status === "released"
+                        ? getLiquidationDueStatus(r.liquidation_due_at)
+                        : null;
+                    const showQuorum = Boolean(
+                      hasActiveWorkflow &&
+                        wf &&
+                        wf.approvalPolicy === "all_in_scope" &&
+                        wf.approvalsRequired > 1,
+                    );
+                    const wfDueLabel =
+                      r.status === "pending" && (wf?.dueAt || r.workflowDueAt)
+                        ? formatManilaDateTime(
+                            (wf?.dueAt || r.workflowDueAt)!,
+                            "",
+                          )
+                        : "";
+                    const showReturnBadge =
+                      hasReceiptsSubmitted && gtCentavos(returned, 0);
+                    const returnReceived = Boolean(
+                      r.returnReceived ?? r.cash_return_received_at,
+                    );
+                    const showAwaitingReturnStatus =
+                      r.status === "receipt_approved" &&
+                      spent <= 0 &&
+                      gtCentavos(returned, 0);
+                    const waitingOnAssignees =
+                      wf?.currentAssignees && wf.currentAssignees.length > 0
+                        ? wf.currentAssignees.join(", ")
+                        : wf?.targetRoleLabel || r.workflowRoleLabel || "";
+
                     return (
                       <View
                         key={r.id}
@@ -565,17 +777,340 @@ export function OfficePettyCash({
                             {peso(r.amount)}
                           </Text>
                         </View>
+
                         <View style={s.reqSub}>
                           <Text style={[s.reqPerson, { color: palette.muted }]}>
                             {r.requester === actor ? "You" : r.requesterName}
                           </Text>
-                          <Status
-                            value={r.status}
-                            domain="finance"
-                            variant="pill"
-                          />
+                          {hasActiveWorkflow && wf?.instanceId ? (
+                            <ApprovalStageBadgeButton
+                              entityType="office_petty_cash"
+                              entityId={r.id}
+                              entityTitle={r.purpose}
+                              workflowState={wf}
+                            />
+                          ) : r.status === "pending" && r.workflowStageLabel ? (
+                            <View
+                              style={[
+                                s.stageFallbackPill,
+                                {
+                                  backgroundColor: palette.warningSoft,
+                                  borderColor: withOpacity(
+                                    palette.warning,
+                                    0.4,
+                                  ),
+                                },
+                              ]}
+                            >
+                              <GitBranch size={11} color={palette.warning} />
+                              <Text
+                                style={[
+                                  s.stageFallbackText,
+                                  { color: palette.warning },
+                                ]}
+                              >
+                                {r.workflowStageLabel}
+                              </Text>
+                            </View>
+                          ) : showAwaitingReturnStatus ? (
+                            <View
+                              style={[
+                                s.stageFallbackPill,
+                                {
+                                  backgroundColor: palette.primarySoft,
+                                  borderColor: withOpacity(
+                                    palette.primary,
+                                    0.35,
+                                  ),
+                                },
+                              ]}
+                            >
+                              <RotateCcw size={11} color={palette.primary} />
+                              <Text
+                                style={[
+                                  s.stageFallbackText,
+                                  { color: palette.primary },
+                                ]}
+                              >
+                                Awaiting return confirmation
+                              </Text>
+                            </View>
+                          ) : (
+                            <Status
+                              value={r.status}
+                              domain="finance"
+                              variant="pill"
+                            />
+                          )}
                         </View>
-                        {r.settlementBlocked && (
+
+                        {r.status === "released" && hasAssignedAmountField && (
+                          <Text
+                            style={[
+                              s.breakdownLine,
+                              { color: palette.mutedLabel },
+                            ]}
+                          >
+                            {hasAssignedWork
+                              ? `${formatPeso(assignedAmount)} assigned to work · ${formatPeso(unassignedAmount)} unassigned`
+                              : "Not assigned to any task/subtask — return unused cash"}
+                          </Text>
+                        )}
+
+                        {hasReceiptsSubmitted && (
+                          <Text
+                            style={[
+                              s.breakdownLine,
+                              { color: palette.mutedLabel },
+                            ]}
+                          >
+                            {`Spent ${formatPeso(spent)} · Returned ${formatPeso(returned)}`}
+                          </Text>
+                        )}
+
+                        {dueStatus && (
+                          <View
+                            style={[
+                              s.dueBanner,
+                              {
+                                backgroundColor: dueStatus.isOverdue
+                                  ? palette.dangerSoft
+                                  : palette.primarySoft,
+                                borderColor: withOpacity(
+                                  dueStatus.isOverdue
+                                    ? palette.danger
+                                    : palette.primary,
+                                  0.35,
+                                ),
+                              },
+                            ]}
+                          >
+                            <Clock3
+                              size={12}
+                              color={
+                                dueStatus.isOverdue
+                                  ? palette.danger
+                                  : palette.primary
+                              }
+                            />
+                            <Text
+                              style={[
+                                s.dueText,
+                                {
+                                  color: dueStatus.isOverdue
+                                    ? palette.danger
+                                    : palette.primary,
+                                },
+                              ]}
+                            >
+                              {dueStatus.label}
+                            </Text>
+                          </View>
+                        )}
+
+                        {showReturnBadge && (
+                          <View
+                            style={[
+                              s.returnBadge,
+                              {
+                                backgroundColor:
+                                  r.status === "settled"
+                                    ? palette.successSoft
+                                    : returnReceived
+                                      ? palette.primarySoft
+                                      : palette.warningSoft,
+                                borderColor: withOpacity(
+                                  r.status === "settled"
+                                    ? palette.success
+                                    : returnReceived
+                                      ? palette.primary
+                                      : palette.warning,
+                                  0.35,
+                                ),
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                s.returnTitle,
+                                {
+                                  color:
+                                    r.status === "settled"
+                                      ? palette.success
+                                      : returnReceived
+                                        ? palette.primary
+                                        : palette.warning,
+                                },
+                              ]}
+                            >
+                              {r.status === "settled"
+                                ? `Returned ${formatPeso(returned)} to fund`
+                                : r.returnHeadFallback
+                                  ? `Returning ${formatPeso(returned)} — awaiting Head fallback confirmation & settlement`
+                                  : `Returning ${formatPeso(returned)} — awaiting Accounting confirmation & settlement`}
+                            </Text>
+                            {!!r.refund_receipt_number && (
+                              <Text
+                                style={[
+                                  s.returnMeta,
+                                  { color: palette.mutedLabel },
+                                ]}
+                              >
+                                {`Refund OR: ${r.refund_receipt_number}${
+                                  r.refund_date
+                                    ? ` · ${formatManilaDate(r.refund_date, r.refund_date)}`
+                                    : ""
+                                }`}
+                              </Text>
+                            )}
+                            {!!r.cash_return_receive_reference &&
+                              (returnReceived || r.status === "settled") && (
+                                <Text
+                                  style={[
+                                    s.returnMeta,
+                                    { color: palette.mutedLabel },
+                                  ]}
+                                >
+                                  {`Receiving ref: ${r.cash_return_receive_reference}${
+                                    r.cashReturnReceivedByName
+                                      ? ` (${r.cashReturnReceivedByName})`
+                                      : ""
+                                  }`}
+                                </Text>
+                              )}
+                          </View>
+                        )}
+
+                        {r.status === "pending" &&
+                          (showQuorum || wfDueLabel || wf?.targetRoleLabel) && (
+                            <View style={s.wfMetaRow}>
+                              {!!wf?.targetRoleLabel && (
+                                <View
+                                  style={[
+                                    s.wfPill,
+                                    {
+                                      backgroundColor: palette.surface,
+                                      borderColor: palette.border,
+                                    },
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      s.wfPillText,
+                                      { color: palette.text },
+                                    ]}
+                                  >
+                                    {wf.targetRoleLabel}
+                                  </Text>
+                                </View>
+                              )}
+                              {showQuorum && wf && (
+                                <View
+                                  style={[
+                                    s.wfPill,
+                                    {
+                                      backgroundColor: palette.primarySoft,
+                                      borderColor: withOpacity(
+                                        palette.primary,
+                                        0.35,
+                                      ),
+                                    },
+                                  ]}
+                                >
+                                  <Users size={11} color={palette.primary} />
+                                  <Text
+                                    style={[
+                                      s.wfPillText,
+                                      { color: palette.primary },
+                                    ]}
+                                  >
+                                    {`${wf.approvalsRecorded} of ${wf.approvalsRequired} approved`}
+                                  </Text>
+                                </View>
+                              )}
+                              {!!wfDueLabel && (
+                                <View
+                                  style={[
+                                    s.wfPill,
+                                    {
+                                      backgroundColor: palette.surface,
+                                      borderColor: palette.border,
+                                    },
+                                  ]}
+                                >
+                                  <Clock3
+                                    size={11}
+                                    color={palette.mutedLabel}
+                                  />
+                                  <Text
+                                    style={[
+                                      s.wfPillText,
+                                      { color: palette.mutedLabel },
+                                    ]}
+                                  >
+                                    {`Due ${wfDueLabel}`}
+                                  </Text>
+                                </View>
+                              )}
+                            </View>
+                          )}
+
+                        {Boolean(requestId && wf?.instanceId) && (
+                          <ApprovalJourneyStrip
+                            entityType="office_petty_cash"
+                            entityId={r.id}
+                            entityTitle={r.purpose}
+                            compact
+                          />
+                        )}
+
+                        {hasActiveWorkflow && wf && canActOnWorkflow && wf.tokenId && (
+                          <View
+                            style={[
+                              s.wfActionWrap,
+                              {
+                                backgroundColor: palette.surface,
+                                borderColor: palette.border,
+                              },
+                            ]}
+                          >
+                            <WorkflowActionBar
+                              tokenId={wf.tokenId}
+                              instanceId={wf.instanceId}
+                              mode="decide"
+                              canReturn={wf.canReturn}
+                              canReject={wf.canReject && wfCaps.allowRejection}
+                              isRequester={actor === r.requester}
+                              isAdmin={isAdmin}
+                              readOnly={Boolean(pending || !ready)}
+                              onCompleted={async () => {
+                                nativeWindow.dispatchEvent({
+                                  type: "eflow:office-petty",
+                                });
+                                await refreshAll();
+                              }}
+                            />
+                          </View>
+                        )}
+
+                        {hasActiveWorkflow && wf && !canActOnWorkflow && (
+                          <Text
+                            style={[
+                              s.wfWaitingLine,
+                              { color: palette.mutedLabel },
+                            ]}
+                          >
+                            {`Waiting on: ${wf.nodeLabel || "Approval"}${
+                              waitingOnAssignees ? ` (${waitingOnAssignees})` : ""
+                            }${
+                              wf.nextNodeLabel
+                                ? ` · Next: ${wf.nextNodeLabel}`
+                                : ""
+                            }`}
+                          </Text>
+                        )}
+
+                        {r.settlementBlocked && !canHeadFallbackSettle(r) && (
                           <View
                             style={[
                               s.blockedBanner,
@@ -603,42 +1138,74 @@ export function OfficePettyCash({
                             </Text>
                           </View>
                         )}
-                        {(r.receipts.length > 0 || cmds.length > 0) && (
+
+                        {(r.receipts.length > 0 || specs.length > 0) && (
                           <View style={s.reqActions}>
-                            <View style={s.receiptChips}>
-                              {r.receipts.map((receipt, i) => (
-                                <Pressable
-                                  key={receipt.path}
-                                  accessibilityRole="button"
-                                  accessibilityLabel={`View receipt ${i + 1} for ${r.purpose}`}
-                                  onPress={() => viewReceipt(receipt.path)}
-                                  style={({ pressed }) => [
-                                    s.receiptChip,
-                                    {
-                                      borderColor: palette.border,
-                                      backgroundColor: pressed
-                                        ? palette.primarySoft
-                                        : palette.surface,
-                                    },
-                                  ]}
-                                >
-                                  <FileText
-                                    size={12.5}
-                                    color={palette.primary}
-                                  />
-                                  <Text
-                                    style={[
-                                      s.receiptChipText,
-                                      { color: palette.primary },
+                            {r.receipts.length > 0 && (
+                              <View style={s.receiptChips}>
+                                {r.receipts.map((receipt, i) => (
+                                  <Pressable
+                                    key={receipt.path}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`View receipt ${i + 1} for ${r.purpose}`}
+                                    onPress={() => viewReceipt(receipt.path)}
+                                    style={({ pressed }) => [
+                                      s.receiptChip,
+                                      {
+                                        borderColor: palette.border,
+                                        backgroundColor: pressed
+                                          ? palette.primarySoft
+                                          : palette.surface,
+                                      },
                                     ]}
                                   >
-                                    Receipt {i + 1}
-                                  </Text>
-                                </Pressable>
-                              ))}
-                            </View>
-                            {cmds.length > 0 && (
-                              <Row>{cmds.map((k) => commandButton(k, r))}</Row>
+                                    <FileText
+                                      size={12.5}
+                                      color={palette.primary}
+                                    />
+                                    <Text
+                                      style={[
+                                        s.receiptChipText,
+                                        { color: palette.primary },
+                                      ]}
+                                    >
+                                      {`Receipt ${i + 1}${
+                                        typeof receipt.amount === "number" &&
+                                        receipt.amount > 0
+                                          ? ` · ${formatPeso(receipt.amount)}`
+                                          : ""
+                                      }`}
+                                    </Text>
+                                  </Pressable>
+                                ))}
+                              </View>
+                            )}
+                            {specs.length > 0 && (
+                              <Row>
+                                {specs.map((spec) => (
+                                  <Button
+                                    key={`${spec.kind}${spec.returnOnly ? ":return" : ""}:${spec.label}`}
+                                    compact
+                                    variant={
+                                      spec.primary ? "primary" : "outline"
+                                    }
+                                    icon={pettyCashActionIcon(
+                                      spec.kind,
+                                      spec.primary
+                                        ? palette.onPrimary
+                                        : palette.primary,
+                                    )}
+                                    accessibilityLabel={spec.accessibilityLabel}
+                                    onPress={() =>
+                                      start(spec.kind, r, {
+                                        returnOnly: spec.returnOnly,
+                                      })
+                                    }
+                                  >
+                                    {spec.label}
+                                  </Button>
+                                ))}
+                              </Row>
                             )}
                           </View>
                         )}
@@ -651,180 +1218,33 @@ export function OfficePettyCash({
           )}
         </>
       )}
-      {!!(edit || pending) && (
-        <Sheet
-          actionError={action.error}
-          open
-          title={labels[pending?.action ?? edit!.kind]}
+
+      {Boolean(edit || pending) && (
+        <OfficePettyCashSheet
+          office={office}
+          actor={actor}
+          edit={edit}
+          pending={pending}
+          ready={ready}
+          available={data?.available ?? 0}
+          replenishable={data?.replenishable ?? 0}
+          ceiling={ceiling}
+          receiptLimit={receiptLimit}
+          allowReceiptOverride={allowReceiptOverride}
+          liquidationDueDays={liquidationDueDays}
           busy={action.busy}
+          actionError={action.error}
+          onRunAction={action.run}
+          onExecute={execute}
           onClose={() => {
             if (!pending && !action.busy) {
               action.clear();
               setEdit(undefined);
             }
           }}
-          footer={
-            <Button
-              busy={action.busy}
-              disabled={!pending && !ready}
-              icon={commandIcon(pending?.action ?? edit!.kind, palette.onPrimary)}
-              onPress={save}
-            >
-              {labels[pending?.action ?? edit!.kind]}
-            </Button>
-          }
-        >
-          {!pending && (
-            <>
-              {!!edit?.request && (
-                <Notice>
-                  {edit.request.purpose} · {peso(edit.request.amount)}
-                </Notice>
-              )}
-              {edit?.kind === "settle" && (
-                <Notice>
-                  Confirm receipts and actual cash returned:{" "}
-                  {peso(
-                    (edit.request?.amount || 0) - (edit.request?.spent || 0),
-                  )}
-                  .
-                </Notice>
-              )}
-              {(edit?.kind === "request" || edit?.kind === "replenish") && (
-                <Field
-                  label="Amount"
-                  required
-                  value={amount}
-                  onChangeText={(next) => updateDraft({ amount: next })}
-                  keyboardType="decimal-pad"
-                />
-              )}
-              <Field
-                label={
-                  edit?.kind === "request"
-                    ? "Purpose"
-                    : "Reason or transaction reference"
-                }
-                required
-                value={reference}
-                onChangeText={(next) => updateDraft({ reference: next })}
-                multiline
-              />
-              <DateField
-                label="Transaction date"
-                required
-                value={date}
-                onChange={(next) => updateDraft({ date: next })}
-              />
-              {edit?.kind === "receipts" && (
-                <>
-                  <Notice>
-                    Submit without receipts only if the full advance is being
-                    returned.
-                  </Notice>
-                  {receipts.map((r, i) => (
-                    <Card key={i} title={"Receipt " + (i + 1)}>
-                      <Field
-                        label="Vendor"
-                        required
-                        value={r.vendor}
-                        onChangeText={(v) => update(i, { vendor: v })}
-                      />
-                      <Field
-                        label="Receipt number"
-                        required
-                        value={r.number}
-                        onChangeText={(v) => update(i, { number: v })}
-                      />
-                      <DateField
-                        label="Receipt date"
-                        required
-                        value={r.date}
-                        onChange={(v) => update(i, { date: v })}
-                      />
-                      <Field
-                        label="Actual cost"
-                        required
-                        value={r.amount}
-                        onChangeText={(v) => update(i, { amount: v })}
-                        keyboardType="decimal-pad"
-                      />
-                      <Button
-                        variant="outline"
-                        busy={action.busy}
-                        icon={<Upload size={15} color={palette.primary} />}
-                        onPress={() =>
-                          void action.run(async () => {
-                            const [file] = await chooseFiles(formats);
-                            if (!file) return;
-                            const bytes = await file.arrayBuffer();
-                            if (
-                              !formats.includes(file.type) ||
-                              bytes.byteLength > 10 * 1024 * 1024
-                            )
-                              throw new PublicMessageError(
-                                "Choose a PDF, JPG, PNG or WebP up to 10 MB.",
-                              );
-                            const path =
-                              edit.request!.id + "/" + crypto.randomUUID();
-                            const { error } = await supabase.storage
-                              .from("office-petty-receipts")
-                              .upload(path, bytes, {
-                                contentType: file.type,
-                                upsert: false,
-                              });
-                            if (error) throw error;
-                            update(i, { path });
-                          })
-                        }
-                      >
-                        {r.path ? "Replace receipt" : "Attach receipt"}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        disabled={action.busy}
-                        icon={<X size={15} color={palette.primary} />}
-                        onPress={() =>
-                          updateDraft((old) => ({
-                            ...old,
-                            receipts: old.receipts.filter((_, j) => i !== j),
-                          }))
-                        }
-                      >
-                        Remove receipt
-                      </Button>
-                    </Card>
-                  ))}
-                  {receipts.length < 30 && (
-                    <Button
-                      variant="outline"
-                      disabled={action.busy}
-                      icon={<Plus size={15} color={palette.primary} />}
-                      onPress={() =>
-                        updateDraft((old) => ({
-                          ...old,
-                          receipts: [
-                            ...old.receipts,
-                            {
-                              vendor: "",
-                              number: "",
-                              date,
-                              amount: "",
-                              path: "",
-                            },
-                          ],
-                        }))
-                      }
-                    >
-                      Add receipt
-                    </Button>
-                  )}
-                </>
-              )}
-            </>
-          )}
-        </Sheet>
+        />
       )}
+
       {!edit && !pending && !!action.error && (
         <ErrorState context="action" error={action.error} />
       )}
@@ -979,6 +1399,89 @@ const s = StyleSheet.create({
   },
   reqPerson: {
     fontSize: 12.5,
+    fontWeight: "500",
+  },
+  breakdownLine: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: "500",
+    fontVariant: ["tabular-nums"],
+  },
+  stageFallbackPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  stageFallbackText: {
+    fontSize: 11.5,
+    fontWeight: "700",
+  },
+  dueBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    alignSelf: "flex-start",
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  dueText: {
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  returnBadge: {
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    gap: 2,
+  },
+  returnTitle: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: "700",
+  },
+  returnMeta: {
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontWeight: "500",
+  },
+  wfMetaRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+  },
+  wfPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  wfPillText: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  wfActionWrap: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 10,
+  },
+  wfWaitingLine: {
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: "500",
   },
   blockedBanner: {

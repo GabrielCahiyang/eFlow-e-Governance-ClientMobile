@@ -3,7 +3,7 @@ import type { PagePermissionKey } from "../permissions";
 const SECTION_PERMISSIONS: Record<string, PagePermissionKey> = {
   personal_work: "navigation.tasks",
   projects: "navigation.projects",
-  budget: "navigation.projects",
+  budget: "navigation.department_budgets",
   tasks: "navigation.tasks",
   subtasks: "navigation.tasks",
   leading: "navigation.tasks",
@@ -73,8 +73,16 @@ export function canOpenNavigationSection(
   contextualLeadershipAccess = false,
 ): boolean {
   if (!ENTITLEMENT_ROLES.has(role)) return false;
+  if (
+    role === "admin" &&
+    !isAdministrativeNavigationSection(section) &&
+    section !== "permissions" &&
+    section !== "settings" &&
+    section !== "announcements"
+  )
+    return false;
+  if (role !== "admin" && (isAdministrativeNavigationSection(section) || section === "permissions")) return false;
   if (section === "inbox") return true;
-  if (role === "admin" && !isAdministrativeNavigationSection(section) && section !== "permissions" && section !== "settings") return false;
   // Task leadership is assigned operationally, not through a permanent
   // account role. An assigned Task Lead must always be able to open both the
   // leading-work surface and its paired review queue. Database reviewer/RLS

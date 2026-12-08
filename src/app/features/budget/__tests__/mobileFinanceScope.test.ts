@@ -1,8 +1,11 @@
 import { expect, test } from "@jest/globals";
 import type { DepartmentBudgetBundle } from "../../../../core/web/app/features/budget/types";
 import {
+  accountingRequestVisible,
   cashRequestAmount,
   cashReturnAmounts,
+  isPendingCashApprovalStatus,
+  isWorkflowTrackedCashStatus,
   linkedFundingSubitem,
   taskCashRequests,
 } from "../mobileFinanceScope";
@@ -93,4 +96,50 @@ test("a historical notification can recover only the subitem for its unique reco
   ).toBeUndefined();
   expect(linkedFundingSubitem(bundle, "root-a", "release-a")).toBeUndefined();
   expect(linkedFundingSubitem(bundle, "root-a", "missing")).toBeUndefined();
+});
+
+test("accountingRequestVisible keeps pre-approval requests hidden unless Accounting holds an active workflow token", () => {
+  expect(
+    accountingRequestVisible(
+      { status: "pending_department_approval", releasedAmount: 0 },
+      true,
+    ),
+  ).toBe(false);
+  expect(
+    accountingRequestVisible(
+      { status: "pending_leader_review" },
+      true,
+      false,
+    ),
+  ).toBe(false);
+  expect(
+    accountingRequestVisible(
+      { status: "pending_department_approval", releasedAmount: 0 },
+      true,
+      true,
+    ),
+  ).toBe(true);
+  expect(
+    accountingRequestVisible(
+      { status: "pending_department_approval" },
+      false,
+      false,
+    ),
+  ).toBe(true);
+  expect(
+    accountingRequestVisible({ status: "scheduled_for_release" }, true, false),
+  ).toBe(true);
+});
+
+test("pending and workflow-tracked cash request status helpers classify active approval & revision states", () => {
+  expect(isPendingCashApprovalStatus("pending")).toBe(true);
+  expect(isPendingCashApprovalStatus("pending_leader_review")).toBe(true);
+  expect(isPendingCashApprovalStatus("pending_department_approval")).toBe(true);
+  expect(isPendingCashApprovalStatus("department_changes_requested")).toBe(false);
+  expect(isPendingCashApprovalStatus("approved")).toBe(false);
+
+  expect(isWorkflowTrackedCashStatus("pending_department_approval")).toBe(true);
+  expect(isWorkflowTrackedCashStatus("leader_changes_requested")).toBe(true);
+  expect(isWorkflowTrackedCashStatus("department_changes_requested")).toBe(true);
+  expect(isWorkflowTrackedCashStatus("settled")).toBe(false);
 });

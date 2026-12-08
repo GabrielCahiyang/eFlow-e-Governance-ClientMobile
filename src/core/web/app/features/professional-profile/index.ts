@@ -1,4 +1,4 @@
 
-export { uploadPds, retryPds, professionalStaffingContext } from './services/professionalProfileService';
+export { uploadPds, retryPds, professionalStaffingContext, updateProfessionalProfile } from './services/professionalProfileService';
 
 export type { ProfessionalProfile, PdsDocument } from './types';

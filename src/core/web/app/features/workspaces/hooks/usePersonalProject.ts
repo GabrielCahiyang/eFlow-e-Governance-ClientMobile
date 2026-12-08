@@ -1,10 +1,19 @@
 import {nativeWindow as __nativeWindow} from '../../../../../../platform/webRuntime';
+import { readableUiError } from "../../../shared/userFacingError";
 import { ACCESS_CHANGED_EVENT } from '../../project-access';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useToast } from '../../../components/ui/Toast';
 import { useNavigationBlocker } from '../../../shared/navigationGuard';
 import { fetchPersonalProject, personalCommand } from '../services/workspaceService';
 import type { PersonalCommand, PersonalSnapshot } from '../types';
+const COMMAND_SUCCESS_TOAST: Partial<Record<PersonalCommand, string>> = {
+    complete_project: 'Personal project completed.',
+    archive_project: 'Personal project archived.',
+    staff_task: 'Task staffing updated.',
+    shortcut: 'Workspace shortcut updated.',
+};
 export function usePersonalProject(workspace: string, project: string, user: string) {
+    const { toast } = useToast();
     const key = `${user}:${workspace}:${project}`;
     const [state, setState] = useState<{
         key: string;
@@ -13,6 +22,16 @@ export function usePersonalProject(workspace: string, project: string, user: str
     }>({ key: '' });
     const [busy, setBusy] = useState(false), [error, setError] = useState(''), [saved, setSaved] = useState('');
     const generation = useRef(0), pending = useRef(false), requests = useRef(new Map<string, string>());
+    useEffect(() => {
+        setError('');
+        setSaved('');
+    }, [key]);
+    useEffect(() => {
+        if (!saved)
+            return;
+        const timer = __nativeWindow.setTimeout(() => setSaved(''), 4000);
+        return () => __nativeWindow.clearTimeout(timer);
+    }, [saved]);
     const refresh = useCallback(async () => {
         const token = ++generation.current;
         if (!project) {
@@ -29,7 +48,7 @@ export function usePersonalProject(workspace: string, project: string, user: str
         }
         catch (error) {
             if (token === generation.current)
-                setState({ key, error: error instanceof Error ? error.message : 'Could not load personal project.' });
+                setState({ key, error: readableUiError(error, "Could not load personal project.", "read") });
         }
     }, [key, project, workspace]);
     useEffect(() => {
@@ -54,11 +73,16 @@ export function usePersonalProject(workspace: string, project: string, user: str
             await personalCommand(project, command, payload, request);
             requests.current.delete(requestKey);
             setSaved('Changes saved.');
+            const successToast = COMMAND_SUCCESS_TOAST[command];
+            if (successToast)
+                toast(successToast, 'success');
             void refresh();
             return true;
         }
         catch (error) {
-            setError(error instanceof Error ? error.message : 'Save failed. Retry keeps the same request identity.');
+            const message = readableUiError(error, "We couldn't confirm whether your changes were saved. Check the current project before trying again; keep this view open.", "write");
+            setError(message);
+            toast(message, 'error');
             return false;
         }
         finally {

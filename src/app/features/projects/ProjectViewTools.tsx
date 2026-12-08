@@ -87,7 +87,6 @@ export function ProjectViewTools({
           "Start",
           "Due",
           "Priority",
-          "Hours",
           "Budget",
           "Progress",
           "Dependencies",
@@ -100,7 +99,6 @@ export function ProjectViewTools({
           t.startDate,
           t.deadline || t.dueDate,
           t.priority,
-          t.estimatedHours,
           t.budgetImpact,
           t.percentComplete,
           (t.dependencyIds || [])

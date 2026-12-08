@@ -1,4 +1,22 @@
-import type {WorkPerson} from '../types';
+import type {WorkPerson,WorkTreeSnapshot} from '../types';
+
+export interface WorkPeoplePriority {ids:readonly string[];label:'On this task'|'On parent subtask'}
+
+/** Ranking only: parent responsibility never grants directory eligibility. */
+export function workAssignmentPriority(data:WorkTreeSnapshot,parentId:string|null):WorkPeoplePriority {
+ const parent=parentId?data.nodes.find(node=>node.id===parentId):undefined;
+ return {label:parentId?'On parent subtask':'On this task',ids:deduplicateWorkPersonIds(parentId
+  ?[parent?.lead_id||'',...(parent?.assigned_to_ids||[])]
+  :[data.root.lead||'',...data.root.people])};
+}
+
+/** Search and group only server-confirmed eligible people, preserving directory order. */
+export function groupWorkAssignmentPeople(people:readonly WorkPerson[],priority?:WorkPeoplePriority,query='') {
+ const eligible=eligibleWorkPeople(people).filter(person=>resolveWorkPersonName(people,person.id).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+ if(!priority)return [{label:'Eligible members',people:eligible}];
+ const ids=new Set(priority.ids);
+ return [{label:priority.label,people:eligible.filter(person=>ids.has(person.id))}];
+}
 
 /** Preserve canonical IDs and their order; never mutate a stored worker list. */
 export function deduplicateWorkPersonIds(ids:readonly string[]):string[] {
@@ -12,6 +30,18 @@ export function resolveWorkPersonName(people:readonly WorkPerson[],id:string):st
 
 export function displayedWorkContributorIds(leadId:string|null,contributorIds:readonly string[]):string[] {
  return deduplicateWorkPersonIds(contributorIds).filter(id=>id!==leadId);
+}
+
+/** Combine direct task contributors with distinct subtask leads/contributors excluding root lead. */
+export function collectSubtaskTeamIds(
+ leadId:string|null,
+ directContributorIds:readonly string[],
+ nodes:readonly {lead_id:string|null;assigned_to_ids:readonly string[]}[],
+){
+ const directIds=displayedWorkContributorIds(leadId,directContributorIds);
+ const subtaskIds=deduplicateWorkPersonIds(nodes.flatMap(node=>[node.lead_id||'',...node.assigned_to_ids]))
+  .filter(id=>id!==leadId&&!directIds.includes(id));
+ return {directIds,subtaskIds,teamIds:[...directIds,...subtaskIds]};
 }
 
 /** Normalize only at the command boundary. Appointment never comes from order.

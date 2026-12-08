@@ -64,5 +64,5 @@ test("a Head cannot reduce a locked hold and a pending total must match the rele
   );
   expect(
     lockedReleaseEditError([account], [{ ...account, heldAmount: 400 }]),
-  ).toMatch(/Accounting must confirm/);
+  ).toMatch(/Pending amounts in .* become available on their release dates/);
 });

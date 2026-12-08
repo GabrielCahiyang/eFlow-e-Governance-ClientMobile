@@ -30,6 +30,7 @@ import type { ProjectGroup } from "../../../core/web/app/features/project-table/
 import { taskDatePatch, taskTimeline } from "../tasks/taskDates";
 import type { Task } from "../../../core/web/app/features/tasks/taskTypes";
 import { rowToTask } from "../../../core/web/app/features/tasks/services/taskMapper";
+import { getPhilippineCalendarDate } from "../../../core/web/app/shared/calendarDates";
 import { fetchProject, fetchProjectAnalysisTasks } from "./services";
 import { projectEditorAccess, requireProjectSetup } from "./projectAccess";
 import { workPriorityOptions } from "../tasks/workPriorityOptions";
@@ -146,7 +147,7 @@ export function ProjectTaskEditor({
     () => fetchProject(scope.project), true);
   const projectStart = projectDates.data?.startDate?.slice(0, 10);
   const projectDue = projectDates.data?.targetDate?.slice(0, 10);
-  const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+  const today = getPhilippineCalendarDate();
   const defaultStart =
     !task && projectStart && projectDue && projectStart < today && projectDue >= today
       ? today
@@ -428,7 +429,7 @@ export function ProjectTaskEditor({
         </>
       )}
       {task && due !== originalDates.end && editState.data?.started && (
-        <Field label="Reason for changing the due date" required multiline maxLength={1000}
+        <Field label="Reason for changing the due date" required multiline maxLength={1000} showCount
           value={draft.changeReason || ""} onChangeText={(changeReason) => updateDraft({ changeReason })}
           editable={!action.busy && !unconfirmed && !!editState.data?.due} />
       )}

@@ -1152,12 +1152,16 @@ export function BentoScheduleCards({
   const stacked = fontScale > 1.35 || width < 340;
   const format = (value?: string | null) => {
     if (!value) return "—";
-    if (!workTimezone)
-      return dateLabel(value.includes("T") ? value : value + "T12:00:00");
+    if (!workTimezone) return dateLabel(value);
     const day = workDay(value, workTimezone);
-    return day === null ? "—" : new Intl.DateTimeFormat("en-PH", {
-      timeZone: "UTC", year: "numeric", month: "short", day: "numeric",
-    }).format(day * 86400000);
+    return day === null
+      ? "—"
+      : new Intl.DateTimeFormat("en-US", {
+          timeZone: "UTC",
+          month: "2-digit",
+          day: "2-digit",
+          year: "numeric",
+        }).format(day * 86400000);
   };
 
   const tileSurface = isDark ? "#1a274d" : palette.glassSurface;

@@ -12,6 +12,10 @@ import { PublicMessageError } from "../../shared/userMessages";
 import { confirmAction } from "../../shared/confirm";
 import { useAuth } from "../authentication";
 import { signInOnMobile } from "../authentication/mobileSignIn";
+import {
+  beginSelfReauth,
+  endSelfReauth,
+} from "../authentication/nativeSessionSecurity";
 import { supabase } from "../../../platform/supabase";
 import { passwordChangeError } from "./passwordRules";
 export function PasswordSheet({
@@ -58,7 +62,12 @@ export function PasswordSheet({
         ))
       )
         return;
-      await signInOnMobile(user.email, current);
+      beginSelfReauth();
+      try {
+        await signInOnMobile(user.email, current);
+      } finally {
+        endSelfReauth();
+      }
       if (!alive.current || actor.current !== identity) return;
       const verified = await supabase.auth.getUser();
       if (verified.error) throw verified.error;

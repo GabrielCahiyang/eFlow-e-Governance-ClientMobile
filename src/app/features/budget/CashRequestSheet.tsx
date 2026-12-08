@@ -51,6 +51,11 @@ import {
   resubmitContextualCashRequest,
   uploadCashRequestAttachment,
 } from "../../../core/web/app/features/budget/services/budgetService";
+import {
+  exceedsCentavos,
+  sumByCentavos,
+} from "../../../core/web/app/shared/currency";
+import { nativeWindow } from "../../../platform/webRuntime";
 import type {
   CashFundingLine,
   PettyCashRequest,
@@ -165,9 +170,8 @@ export function CashRequestSheet({
     action.clear();
     onClose();
   };
-  const total = lines.reduce(
-    (s, l) => s + (Number.isFinite(l.amount) ? l.amount : 0),
-    0,
+  const total = sumByCentavos(lines, (l) =>
+    Number.isFinite(l.amount) ? l.amount : 0,
   );
   const save = () =>
     action.run(async () => {
@@ -198,11 +202,12 @@ export function CashRequestSheet({
         if (new Set(lines.map((l) => l.allocationLineId)).size !== lines.length)
           throw new PublicMessageError("Choose each funding source once.");
         if (
-          lines.some(
-            (l) =>
-              l.amount >
-              (context.lines.find((s) => s.id === l.allocationLineId)
-                ?.available || 0),
+          lines.some((l) =>
+            exceedsCentavos(
+              l.amount,
+              context.lines.find((s) => s.id === l.allocationLineId)
+                ?.available || 0,
+            ),
           )
         )
           throw new PublicMessageError(
@@ -258,6 +263,9 @@ export function CashRequestSheet({
             orgId,
             requestId: current.requestId,
             file: await asServiceFile(attachment),
+            actor: profile.id,
+            commandId: current.key,
+            readOnly,
           });
       } catch (error) {
         if (!current.requestId && isDeterministicRejection(error)) {
@@ -275,6 +283,7 @@ export function CashRequestSheet({
         correction ? "Cash request updated." : "Cash request submitted.",
         "success",
       );
+      nativeWindow.dispatchEvent({ type: "eflow:workflows-changed" });
       await onSaved();
       onClose();
     });

@@ -3,6 +3,7 @@ import Bell from "lucide-react-native/icons/bell";
 import KeyRound from "lucide-react-native/icons/key-round";
 import Mail from "lucide-react-native/icons/mail";
 import Palette from "lucide-react-native/icons/palette";
+import ShieldCheck from "lucide-react-native/icons/shield-check";
 import UserRound from "lucide-react-native/icons/user-round";
 import { NavigationRow } from "../../components/ui/NavigationRow";
 import type { Navigate } from "../../shared/routes";
@@ -16,7 +17,8 @@ import {
   Notice,
   Screen,
 } from "../../components/ui";
-import { useAuth } from "../authentication";
+import { describeCurrentMobileDevice, useAuth } from "../authentication";
+import { formatMinutesDuration } from "../../../core/web/app/shared/systemRuntimeConfig";
 import { useAction } from "../../shared/useAction";
 import { useToast } from "../../components/ui/Toast";
 import { confirmAction } from "../../shared/confirm";
@@ -35,7 +37,7 @@ export function SettingsScreen({
   const appearance = useAppearance();
   const palette = useTheme();
   const { toast } = useToast();
-  const { profile, refresh } = useAuth(),
+  const { profile, refresh, sessionPolicy } = useAuth(),
     [password, setPassword] = useState(false),
     [notice, setNotice] = useState(""),
     action = useAction(),
@@ -166,26 +168,70 @@ export function SettingsScreen({
               />
             </Card>
           ) : tab === "security" ? (
-            <Card
-              title="Change your password"
-              icon={<KeyRound size={16} color={palette.primary} />}
-              badge="Protected"
-              style={{ gap: 12 }}
-            >
-              <DetailGroup>
-                <LabelValue
-                  label="Signed-in account"
-                  value={profile?.email || "Unavailable"}
-                />
-              </DetailGroup>
-              <Notice>Have your current password ready.</Notice>
-              <Button
-                icon={<KeyRound size={15} color={palette.onPrimary} />}
-                onPress={() => setPassword(true)}
+            <>
+              <Card
+                title="Change your password"
+                icon={<KeyRound size={16} color={palette.primary} />}
+                badge="Protected"
+                style={{ gap: 12 }}
               >
-                Change password
-              </Button>
-            </Card>
+                <DetailGroup>
+                  <LabelValue
+                    label="Signed-in account"
+                    value={profile?.email || "Unavailable"}
+                  />
+                </DetailGroup>
+                <Notice>Have your current password ready.</Notice>
+                <Button
+                  icon={<KeyRound size={15} color={palette.onPrimary} />}
+                  onPress={() => setPassword(true)}
+                >
+                  Change password
+                </Button>
+              </Card>
+              <Card
+                title="Session protection"
+                icon={<ShieldCheck size={16} color={palette.primary} />}
+                badge={
+                  sessionPolicy?.singleSessionEnabled !== false
+                    ? "1 active device"
+                    : "Off"
+                }
+                badgeTone={
+                  sessionPolicy?.singleSessionEnabled !== false
+                    ? "success"
+                    : "neutral"
+                }
+                style={{ gap: 12 }}
+              >
+                <DetailGroup>
+                  <LabelValue
+                    label="Single active session"
+                    value={
+                      sessionPolicy?.singleSessionEnabled !== false
+                        ? "Protected · signs out other devices"
+                        : "Disabled by System Admin"
+                    }
+                  />
+                  <LabelValue
+                    label="This device"
+                    value={describeCurrentMobileDevice()}
+                  />
+                  <LabelValue
+                    label="Inactivity auto-sign-out"
+                    value={formatMinutesDuration(
+                      sessionPolicy?.idleTimeoutMinutes ?? 60,
+                    )}
+                  />
+                </DetailGroup>
+                <Notice>
+                  Signing in on another browser or phone automatically signs out
+                  your earlier session and lets you report unrecognized sign-ins
+                  to your Admin in one tap. If you received a sign-in alert you
+                  do not recognize, change your password above right away.
+                </Notice>
+              </Card>
+            </>
           ) : (
             <>
               <PushSettings />

@@ -11,6 +11,7 @@ export const workDestinations = [
   "Assigned work",
   "Leading",
   "Subtasks",
+  "Reviews",
   "History",
 ] as const;
 export type WorkDestination = (typeof workDestinations)[number];
@@ -63,6 +64,7 @@ export interface WorkSnapshot {
   workspaces: Workspace[];
   issues: string[];
   unavailable: string[];
+  retrying?: boolean;
   loadedAt: number;
 }
 export interface WorkScope {

@@ -67,7 +67,7 @@ test("edits retain recorded values and omit unchanged fields", () => {
     event("edit", [node], [{ ...node, due_date: "2026-11-26" }]),
   );
   expect(result.fields).toEqual([
-    { label: "Due date", value: "24 Nov 2026 → 26 Nov 2026" },
+    { label: "Due date", value: "11/24/2026 → 11/26/2026" },
   ]);
   const removed = describeWorkEvent(event("delete", [node], []));
   expect(removed.subject).toBe(node.title);
@@ -84,7 +84,7 @@ test("priority, planned start, explicit prerequisites and reschedule reason use 
   const result = describeWorkEvent(event("edit", [a], [b]));
   expect(result.fields).toEqual(expect.arrayContaining([
     { label: "Priority", value: "Medium → High" },
-    { label: "Start date", value: "24 Nov 2026 → 25 Nov 2026" },
+    { label: "Start date", value: "11/24/2026 → 11/25/2026" },
     { label: "Prerequisites", value: "Legacy sequential prerequisites → None" },
     { label: "Schedule change reason", value: "Approved extension" },
   ]));

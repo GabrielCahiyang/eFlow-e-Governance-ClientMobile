@@ -33,6 +33,29 @@ import { resolvePermissions } from "../../../core/web/app/features/permissions/s
 import type { UserProfile, Organization } from "../../../core/web/app/types";
 import type { CustomRoleDefinition } from "../../../core/web/app/features/permissions/types";
 import { readAssignedCustomRole } from "./assignedCustomRole";
+import {
+  claimMobileSession,
+  clearPendingSessionNotice,
+  fetchMobileSessionSecurityPolicy,
+  fetchMyMobileDisplacement,
+  getCurrentMobileSessionId,
+  isCurrentMobileSession,
+  isSelfReauthInFlight,
+  readPendingSessionNotice,
+  releaseMobileSession,
+  savePendingSessionNotice,
+  type MobileSessionSecurityPolicy,
+  type SessionDisplacementNotice,
+} from "./nativeSessionSecurity";
+import {
+  DEFAULT_SESSION_IDLE_TIMEOUT_MINUTES,
+  DEFAULT_SESSION_WARNING_LEAD_MINUTES,
+} from "../../../core/web/app/shared/systemRuntimeConfig";
+
+export type SignOutOptions = {
+  skipServerRelease?: boolean;
+  preserveNotice?: boolean;
+};
 
 type AuthValue = {
   user: User | null;
@@ -44,11 +67,15 @@ type AuthValue = {
   accessError?: Error;
   error?: Error;
   permissions: Set<string>;
+  sessionNotice: SessionDisplacementNotice | null;
+  sessionPolicy: MobileSessionSecurityPolicy;
+  clearSessionNotice: () => void;
+  expireForInactivity: (timeoutMinutes: number) => Promise<void>;
   can: (key: string) => boolean;
   /** Last verified visibility for an already mounted destination; never action authority. */
   canDisplayDestination: (key: string) => boolean;
   refresh: () => Promise<void>;
-  signOut: () => Promise<void>;
+  signOut: (options?: SignOutOptions) => Promise<void>;
 };
 const AuthContext = createContext<AuthValue | null>(null);
 /** Realtime filter for the role-default rows that can change this actor's access. */
@@ -75,7 +102,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [loading, setLoading] = useState(true),
     [checkingAccess, setCheckingAccess] = useState(false),
     [accessError, setAccessError] = useState<Error>(),
-    [error, setError] = useState<Error>();
+    [error, setError] = useState<Error>(),
+    [sessionNotice, setSessionNotice] =
+      useState<SessionDisplacementNotice | null>(null),
+    [sessionPolicy, setSessionPolicy] = useState<MobileSessionSecurityPolicy>({
+      singleSessionEnabled: true,
+      idleTimeoutMinutes: DEFAULT_SESSION_IDLE_TIMEOUT_MINUTES,
+      warningLeadMinutes: DEFAULT_SESSION_WARNING_LEAD_MINUTES,
+      supportEmail: "",
+    });
   const version = useRef(0),
     accessSignature = useRef(""),
     identity = useRef<string | null>(null),
@@ -85,12 +120,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     displayPermissions = useRef(new Set<string>()),
     appState = useRef(AppState.currentState),
     needsResumeCheck = useRef(AppState.currentState === "background"),
+    displacementInFlight = useRef(false),
+    sessionPolicyRef = useRef(sessionPolicy),
     actionAccess = useRef<AccountActionAccess>({ actor: null, ready: false }),
     pending = useRef<{
       actor: string;
       promise: Promise<void>;
       again: boolean;
     } | null>(null);
+  sessionPolicyRef.current = sessionPolicy;
+
+  const clearSessionNotice = useCallback(() => {
+    setSessionNotice(null);
+    void clearPendingSessionNotice();
+  }, []);
 
   const requestRefresh = useCallback((invalidate = false): Promise<void> => {
     const actor = current.current;
@@ -268,6 +311,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setError(undefined);
         setCheckingAccess(false);
         setLoading(!!next);
+        if (next) {
+          setSessionNotice(null);
+          void clearPendingSessionNotice();
+        }
         identity.current = nextId;
       }
       current.current = next;
@@ -280,6 +327,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       receive(session?.user || null),
     );
     const initialVersion = version.current;
+    void readPendingSessionNotice().then((stored) => {
+      if (alive && stored) setSessionNotice(stored);
+    });
     void supabase.auth.getSession().then(({ data, error }) => {
       if (!alive || initialVersion !== version.current) return;
       if (error) {
@@ -295,6 +345,174 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       subscription.unsubscribe();
     };
   }, []);
+  const signOut = useCallback(async (options?: SignOutOptions) => {
+    const actorProfile = verifiedProfile.current;
+    const skipServerRelease = options?.skipServerRelease === true;
+    const preserveNotice = options?.preserveNotice === true;
+    current.current = null;
+    actionAccess.current.ready = false;
+    ++version.current;
+    pending.current = null;
+    verifiedProfile.current = null;
+    setDisplayCacheActor(null);
+    setProfile(null);
+    setOrganization(null);
+    setCustomRole(null);
+    setPermissions(new Set());
+    setError(undefined);
+    setAccessError(undefined);
+    setLoading(false);
+    setCheckingAccess(false);
+    if (!preserveNotice) {
+      setSessionNotice(null);
+      void clearPendingSessionNotice();
+    }
+    resetAuthCaches();
+    if (!skipServerRelease) {
+      await releaseMobileSession();
+    }
+    if (actorProfile) await unregisterPushBeforeSignOut(actorProfile.id);
+    const result = await supabase.auth.signOut({ scope: "local" });
+    if (result.error) throw result.error;
+  }, []);
+
+  const expireForInactivity = useCallback(
+    async (timeoutMinutes: number) => {
+      const notice: SessionDisplacementNotice = {
+        reason: "inactivity",
+        timeoutMinutes,
+        occurredAt: Date.now(),
+        supportEmail: sessionPolicyRef.current.supportEmail || undefined,
+      };
+      setSessionNotice(notice);
+      await savePendingSessionNotice(notice);
+      await signOut({ preserveNotice: true }).catch(() => {});
+    },
+    [signOut],
+  );
+
+  // Single active session watcher (registered before access channel so access
+  // realtime hooks remain independent).
+  useEffect(() => {
+    if (!user?.id || typeof supabase.rpc !== "function") return;
+    let alive = true;
+    let subscribedOnce = false;
+    displacementInFlight.current = false;
+
+    const handleDisplaced = async () => {
+      if (!alive || displacementInFlight.current || isSelfReauthInFlight()) {
+        return;
+      }
+      displacementInFlight.current = true;
+      const displacement = await fetchMyMobileDisplacement().catch(() => null);
+      const notice: SessionDisplacementNotice = displacement
+        ? {
+            ...displacement,
+            supportEmail: sessionPolicyRef.current.supportEmail || undefined,
+          }
+        : {
+            reason: "signed_in_elsewhere",
+            occurredAt: Date.now(),
+            supportEmail: sessionPolicyRef.current.supportEmail || undefined,
+          };
+      if (alive) setSessionNotice(notice);
+      await savePendingSessionNotice(notice);
+      await signOut({ skipServerRelease: true, preserveNotice: true }).catch(
+        () => {},
+      );
+    };
+
+    const verifySession = async (delayMs = 0) => {
+      if (!alive || displacementInFlight.current || isSelfReauthInFlight()) {
+        return;
+      }
+      if (delayMs > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      }
+      if (!alive || displacementInFlight.current || isSelfReauthInFlight()) {
+        return;
+      }
+      const isCurrent = await isCurrentMobileSession();
+      if (
+        isCurrent === false &&
+        alive &&
+        !displacementInFlight.current &&
+        !isSelfReauthInFlight()
+      ) {
+        await handleDisplaced();
+      }
+    };
+
+    void fetchMobileSessionSecurityPolicy().then((policy) => {
+      if (alive) setSessionPolicy(policy);
+    });
+
+    // Claim or verify on mount so stale sessions resumed from storage displace immediately.
+    void claimMobileSession().then((status) => {
+      if (!alive || displacementInFlight.current || isSelfReauthInFlight()) {
+        return;
+      }
+      if (status === "stale") {
+        void handleDisplaced();
+      } else {
+        void verifySession();
+      }
+    });
+
+    const channel = createPostgresChannel("native-session-registry-" + user.id)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "user_session_registry",
+          filter: "user_id=eq." + user.id,
+        },
+        (payload) => {
+          if (!alive || displacementInFlight.current || isSelfReauthInFlight()) {
+            return;
+          }
+          const nextRow = (payload?.new ?? null) as {
+            session_id?: string | null;
+            revoke_reason?: string | null;
+          } | null;
+          if (!nextRow) return;
+          void getCurrentMobileSessionId().then((localSid) => {
+            if (
+              !alive ||
+              displacementInFlight.current ||
+              isSelfReauthInFlight()
+            ) {
+              return;
+            }
+            const incomingSid = nextRow.session_id ?? null;
+            if (incomingSid === null && nextRow.revoke_reason) {
+              void verifySession(0);
+              return;
+            }
+            if (incomingSid && (!localSid || incomingSid !== localSid)) {
+              void verifySession(250);
+            }
+          });
+        },
+      )
+      .subscribe((status) => {
+        if (!alive || status !== "SUBSCRIBED") return;
+        if (subscribedOnce) void verifySession(0);
+        subscribedOnce = true;
+      });
+
+    const appSub = AppState.addEventListener("change", (next) => {
+      if (next === "active") void verifySession(0);
+    });
+
+    return () => {
+      alive = false;
+      appSub.remove();
+      void supabase.removeChannel(channel);
+    };
+  }, [user?.id, signOut]);
+
   useEffect(() => {
     if (!user) return;
     void refresh();
@@ -406,26 +624,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       void supabase.removeChannel(channel);
     };
   }, [user?.id, role, customRoleKey, requestRefresh]);
-  const signOut = async () => {
-    current.current = null;
-    actionAccess.current.ready = false;
-    ++version.current;
-    pending.current = null;
-    verifiedProfile.current = null;
-    setDisplayCacheActor(null);
-    setProfile(null);
-    setOrganization(null);
-    setCustomRole(null);
-    setPermissions(new Set());
-    setError(undefined);
-    setAccessError(undefined);
-    setLoading(false);
-    setCheckingAccess(false);
-    resetAuthCaches();
-    if (profile) await unregisterPushBeforeSignOut(profile.id);
-    const result = await supabase.auth.signOut({ scope: "local" });
-    if (result.error) throw result.error;
-  };
   return (
     <AuthContext.Provider
       value={{
@@ -438,6 +636,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         checkingAccess,
         accessError,
         error,
+        sessionNotice,
+        sessionPolicy,
+        clearSessionNotice,
+        expireForInactivity,
         refresh,
         signOut,
         can: (key) =>

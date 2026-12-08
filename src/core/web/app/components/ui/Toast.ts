@@ -1,6 +1,7 @@
 // Type declarations extracted from the web presentation module.
 
-type ToastType = "success" | "error" | "warning" | "info";
+
+export type ToastType = "success" | "error" | "warning" | "info";
 interface ToastItem {
     id: number;
     message: string;

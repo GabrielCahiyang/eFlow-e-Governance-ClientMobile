@@ -16,6 +16,7 @@ import {
   Loading,
   Notice,
   Screen,
+  dateTimeLabel,
 } from "../../components/ui";
 import { EFlowMark } from "../../components/brand/EFlowMark";
 import { useFacts } from "../../shared/useFacts";
@@ -161,7 +162,7 @@ export function InvitationScreen({
             <Notice>
               {data.engagement || "Project participation"} ·{" "}
               {data.access_end
-                ? `Access ends ${new Date(data.access_end).toLocaleString()}`
+                ? `Access ends ${dateTimeLabel(data.access_end)}`
                 : data.until_close
                   ? "Until project completion or archive"
                   : "Permanent project membership"}

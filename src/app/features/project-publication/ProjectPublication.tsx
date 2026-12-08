@@ -35,6 +35,7 @@ import { supabase } from "../../../platform/supabase";
 import { resolveNativeControlBase } from "../../../platform/gateway";
 import { backendConfig } from "../../../platform/config";
 import { chooseFiles } from "../../../platform/files";
+import { formatManilaDateTime } from "../../../core/web/app/shared/calendarDisplay";
 import type {
   ArchiveFile,
   ArchiveManifest,
@@ -98,15 +99,21 @@ export function ProjectPublication({
   const palette = useTheme();
   const [open, setOpen] = useState(false);
   const index = useFacts("certificate:" + projectId, async () => {
+    if (typeof supabase.from !== "function") return null;
     const { data, error } = await supabase
       .from("project_seal_certificates")
-      .select("id,tx_hash")
+      .select("id,version,tx_hash,sealed_at")
       .eq("project_id", projectId)
       .order("version", { ascending: false })
       .limit(1)
       .maybeSingle();
     if (error) throw error;
-    return data;
+    return data as {
+      id: string;
+      version?: number | null;
+      tx_hash?: string | null;
+      sealed_at?: string | null;
+    } | null;
   });
   async function publicRecord(id: string) {
     if (!backendConfig.webOrigin)
@@ -123,6 +130,56 @@ export function ProjectPublication({
     );
   }
   const action = useAction();
+  const cert = index.error ? null : index.data;
+  const hasValidTx = Boolean(
+    cert?.tx_hash && /^0x[0-9a-f]{64}$/i.test(cert.tx_hash),
+  );
+  const shortTx = cert?.tx_hash
+    ? `${cert.tx_hash.slice(0, 10)}…${cert.tx_hash.slice(-6)}`
+    : "";
+  if (!canPublish && !cert) return null;
+  if (!canPublish && cert) {
+    return (
+      <Card
+        title="Sealed on blockchain"
+        icon={<ShieldCheck size={16} color={palette.success} />}
+        badge={cert.version ? `v${cert.version}` : "Verified"}
+        badgeTone="success"
+        style={{ gap: 10 }}
+      >
+        <Text style={{ fontSize: 12.5, lineHeight: 18, color: palette.mutedLabel }}>
+          This archived project has a verified public certificate
+          {cert.sealed_at
+            ? ` sealed ${formatManilaDateTime(cert.sealed_at)}`
+            : ""}
+          {shortTx ? ` · Tx ${shortTx}` : ""}.
+        </Text>
+        <Button
+          variant="outline"
+          icon={<ExternalLink size={16} color={palette.primary} />}
+          onPress={() => void action.run(() => publicRecord(cert.id))}
+        >
+          Open public record
+        </Button>
+        {hasValidTx && (
+          <Button
+            variant="ghost"
+            icon={<ExternalLink size={16} color={palette.primary} />}
+            onPress={() =>
+              void action.run(() =>
+                Linking.openURL(
+                  "https://amoy.polygonscan.com/tx/" + cert.tx_hash,
+                ),
+              )
+            }
+          >
+            View Amoy transaction
+          </Button>
+        )}
+        {!!action.error && <ErrorState context="action" error={action.error} />}
+      </Card>
+    );
+  }
   return (
     <>
       {canPublish && (
@@ -131,14 +188,14 @@ export function ProjectPublication({
           icon={<ShieldCheck size={16} color={palette.primary} />}
           onPress={() => setOpen(true)}
         >
-          {index.data ? "View blockchain seal" : "Seal on blockchain"}
+          {cert ? "View blockchain seal" : "Seal on blockchain"}
         </Button>
       )}
-      {!!index.data && (
+      {!!cert && (
         <Button
           variant="outline"
           icon={<ExternalLink size={16} color={palette.primary} />}
-          onPress={() => void action.run(() => publicRecord(index.data!.id))}
+          onPress={() => void action.run(() => publicRecord(cert.id))}
         >
           Open public record
         </Button>

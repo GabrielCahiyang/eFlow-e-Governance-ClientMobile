@@ -1,3 +1,4 @@
+import { createElement } from "react";
 
 export {subscribeToProgressUpdates,type ProgressUpdate} from '../../services/taskDiscussionService';
 
@@ -8,11 +9,8 @@ export * from "./selectors";
 
 export {
   calculateDeadlineWorkload,
-  taskDurationHours,
   workingHoursBetween,
   workloadDeadline,
-  HOURS_PER_TASK_DAY,
-  taskEstimateError,
 } from "./selectors/deadlineWorkload";
 
 export type {
@@ -27,13 +25,12 @@ export {
 } from "./selectors/deadlineInput";
 
 export { withEmployeeDeadlineWorkload } from "./selectors/employeeDeadlineWorkload";
+export type { MondayBoardProps } from "./components/board/model";
 
 export {
   resolveTaskDetailCapabilities,
   resolveSubtaskManagementCapability,
 } from "./components/taskDetailAccess";
-
-export { cancelTask } from "./services/taskLifecycleService";
 
 export { getTaskStatusPresentation } from "./presentation/taskStatusPresentation";
 
@@ -66,4 +63,10 @@ export {rowToTask} from './services/taskMapper';
 
 export { fetchTaskById } from "./services/taskRealtimeService";
 
-export { pendingTaskDependencies } from './selectors/dependencyReadiness';
+export { pendingTaskDependencies, taskStartBlocker } from './selectors/dependencyReadiness';
+
+export { getTaskSubmissionReadiness } from './selectors/submissionReadiness';
+
+export { checkTaskExecution } from './services/taskExecutionAccess';
+
+export { taskActivityDetails } from './selectors/taskActivityDetails';

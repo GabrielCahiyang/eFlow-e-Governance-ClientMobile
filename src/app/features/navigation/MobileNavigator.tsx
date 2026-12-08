@@ -35,6 +35,7 @@ import { isMobileRole } from "../../shared/mobileRoles";
 import { feedback } from "../../shared/userMessages";
 import type { AppRoute, Navigate, PrimaryTab } from "../../shared/routes";
 import { MobileContent } from "../app-shell/MobileContent";
+import { useHasLeadingWork } from "../personal-work/WorkFeedProvider";
 import { NativeBottomNavigation } from "./NativeBottomNavigation";
 import { MoreScreen } from "./MoreScreen";
 import { UnavailableDestination } from "./UnavailableDestination";
@@ -104,22 +105,60 @@ function workspaceCandidates(route: AppRoute, workspaces: Workspace[]) {
 }
 
 export function MobileNavigator({ initialRoute }: { initialRoute?: AppRoute }) {
-  const { profile, signOut, can } = useAuth(),
+  const { profile, customRole, signOut, can } = useAuth(),
     workspace = useWorkspace(),
+    hasLeadingWork = useHasLeadingWork(),
     palette = useTheme(),
     { isDark } = useAppearance();
   const role = profile?.role || "",
+    isCustomRole = Boolean(customRole || profile?.custom_role_key?.trim()),
     navigation = useNavigationContainerRef<TabParams>();
   const initialTab = initialRoute
-    ? resolveMobileRoute(initialRoute, role, () => true).tab
+    ? resolveMobileRoute(initialRoute, role, () => true, undefined, {
+        hasLeadingWork,
+        isCustomRole,
+      }).tab
     : defaultTab();
-  const pendingPush = useRef(false);
-  const openInbox = () => {
-    if (navigation.isReady()) navigation.navigate("inbox");
-    else pendingPush.current = true;
+  const pendingPush = useRef<AppRoute | null>(null);
+  const openPushDestination = (route?: AppRoute) => {
+    const target: AppRoute = route ?? { name: "inbox" };
+    if (!navigation.isReady()) {
+      pendingPush.current = target;
+      return;
+    }
+    if (!route) {
+      navigation.navigate("inbox");
+      return;
+    }
+    const resolved = resolveMobileRoute(route, role, can, undefined, {
+      hasLeadingWork,
+      isCustomRole,
+    });
+    if (resolved.disposition !== "native") {
+      navigation.navigate("inbox");
+      return;
+    }
+    const rootRoute = tabRootRoute(resolved.tab);
+    const isExactTabRoot =
+      resolved.route.name === rootRoute.name &&
+      resolved.route.view === rootRoute.view &&
+      !resolved.route.id &&
+      !resolved.route.recordId &&
+      !resolved.route.nodeId;
+    if (isExactTabRoot) {
+      navigation.navigate(resolved.tab);
+    } else {
+      navigation.navigate(resolved.tab, {
+        screen: "Destination",
+        params: resolved.route,
+      });
+    }
   };
-  usePushInbox(openInbox);
-  const inbox = useInboxIndicator(isMobileRole(role) ? profile?.id : undefined);
+  usePushInbox(openPushDestination);
+  const inbox = useInboxIndicator(
+    isMobileRole(role) ? profile?.id : undefined,
+    role,
+  );
   if (!isMobileRole(role))
     return (
       <Screen title="Mobile access unavailable">
@@ -173,8 +212,9 @@ export function MobileNavigator({ initialRoute }: { initialRoute?: AppRoute }) {
           initialState={initialState}
           onReady={() => {
             if (pendingPush.current) {
-              pendingPush.current = false;
-              navigation.navigate("inbox");
+              const target = pendingPush.current;
+              pendingPush.current = null;
+              openPushDestination(target);
             }
           }}
         >
@@ -225,7 +265,8 @@ export function MobileNavigator({ initialRoute }: { initialRoute?: AppRoute }) {
 function MobileTabStack({ tab }: { tab: PrimaryTab }) {
   const palette = useTheme(),
     { reduced } = useMotionPreferences(),
-    { profile, can, canDisplayDestination } = useAuth();
+    hasLeadingWork = useHasLeadingWork(),
+    { profile, customRole, can, canDisplayDestination } = useAuth();
   return (
     <TabContext.Provider value={tab}>
       <Stack.Navigator
@@ -253,6 +294,12 @@ function MobileTabStack({ tab }: { tab: PrimaryTab }) {
               profile?.role || "",
               canDisplayDestination || can,
               tab,
+              {
+                hasLeadingWork,
+                isCustomRole: Boolean(
+                  customRole || profile?.custom_role_key?.trim(),
+                ),
+              },
             ).title,
           })}
         />
@@ -270,12 +317,17 @@ function MobileRoute({
     focused = useIsFocused(),
     inset = useSafeAreaInsets(),
     palette = useTheme(),
-    { profile, can, canDisplayDestination } = useAuth();
+    hasLeadingWork = useHasLeadingWork(),
+    { profile, customRole, can, canDisplayDestination } = useAuth();
   const destination = resolveMobileRoute(
     route.params,
     profile?.role || "",
     canDisplayDestination || can,
     tab,
+    {
+      hasLeadingWork,
+      isCustomRole: Boolean(customRole || profile?.custom_role_key?.trim()),
+    },
   );
   // Automatic workspace selection (there is no switcher). The Projects tab
   // always shows the actor's own Office; an opened record moves to the
@@ -345,6 +397,10 @@ function MobileRoute({
       profile?.role || "",
       can,
       tab,
+      {
+        hasLeadingWork,
+        isCustomRole: Boolean(customRole || profile?.custom_role_key?.trim()),
+      },
     );
     if (
       route.name === "Destination" &&

@@ -41,6 +41,17 @@ if (Platform.OS !== "web") {
   // dependencies (including Phoenix) treat addEventListener as proof of a DOM
   // and subsequently read document. Headless services use the explicit
   // nativeWindow/nativeDocument adapters; AppState events stay on that bus.
+  if (
+    typeof host.AbortSignal === "function" &&
+    typeof host.AbortSignal.timeout !== "function" &&
+    typeof host.AbortController === "function"
+  ) {
+    host.AbortSignal.timeout = (ms: number) => {
+      const controller = new host.AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    };
+  }
   const NativeFormData = globalThis.FormData;
   class ServiceFormData extends NativeFormData {
     append(name: string, value: any, fileName?: string) {

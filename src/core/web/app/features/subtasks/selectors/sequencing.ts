@@ -7,27 +7,44 @@ export interface ExecutableSequenceItem extends SequencedItem {
   taskId?: string;
   parentSubtaskId?: string;
   siblingOrder?: number;
+  dependencyIds?: readonly string[] | null;
   title: string;
   isCompleted: boolean;
   isStandalone?: boolean;
 }
 
-/** Standalone work is outside the dependency chain and never blocks a step. */
+/** Explicit prerequisites replace the legacy sequence when present. */
 export function getSubtaskPrerequisite<T extends ExecutableSequenceItem>(
   subtask: T,
   siblings: readonly T[],
 ): T | null {
+  const isSibling = (candidate: T) => candidate.id !== subtask.id
+    && (!subtask.taskId || !candidate.taskId || candidate.taskId === subtask.taskId)
+    && (candidate.parentSubtaskId || null) === (subtask.parentSubtaskId || null);
+  if (subtask.dependencyIds) {
+    return siblings.find(candidate => isSibling(candidate) && subtask.dependencyIds?.includes(candidate.id) && !candidate.isCompleted) || null;
+  }
   if (subtask.isStandalone) return null;
   return [...siblings]
     .filter((candidate) =>
-      candidate.id !== subtask.id
-      && (!subtask.taskId || !candidate.taskId || candidate.taskId === subtask.taskId)
-      && (candidate.parentSubtaskId || null) === (subtask.parentSubtaskId || null)
+      isSibling(candidate)
       && !candidate.isStandalone
       && (candidate.siblingOrder ?? candidate.position) < (subtask.siblingOrder ?? subtask.position)
       && !candidate.isCompleted,
     )
     .sort((left, right) => (left.siblingOrder ?? left.position) - (right.siblingOrder ?? right.position))[0] || null;
+}
+
+/** Missing authorized context must never turn an explicit selection into ready. */
+export function getSubtaskDependencyBlocker<T extends ExecutableSequenceItem>(subtask: T, siblings: readonly T[]): string | null {
+  if (subtask.dependencyIds?.some(id => !siblings.some(candidate => candidate.id === id
+    && candidate.id !== subtask.id
+    && (!subtask.taskId || !candidate.taskId || candidate.taskId === subtask.taskId)
+    && (candidate.parentSubtaskId || null) === (subtask.parentSubtaskId || null)))) {
+    return 'A selected prerequisite is missing or restricted. Reload this work to verify its dependencies.';
+  }
+  const prerequisite = getSubtaskPrerequisite(subtask, siblings);
+  return prerequisite ? `Complete “${prerequisite.title}” first.` : null;
 }
 
 export function getSequentialStepNumber<T extends ExecutableSequenceItem>(

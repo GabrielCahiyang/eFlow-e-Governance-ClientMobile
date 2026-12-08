@@ -9,6 +9,8 @@ import {
   PersonalProjectScreen,
   PersonalWorkFeedScreen,
 } from "../personal-work";
+import { useHasLeadingWork } from "../personal-work/WorkFeedProvider";
+import { hasReportsAccess } from "../../shared/roleAccess";
 import { ActionInbox } from "../notifications";
 import { ChatScreen, AnnouncementsScreen } from "../communication";
 import { ProfileScreen } from "../profile";
@@ -35,7 +37,7 @@ export function MobileContent({
   // Retain the mounted record and draft while account authority is rechecked.
   // Child actions still use `can` and AccountActionAccess, both fail closed.
   const canRead = canDisplayDestination || can;
-  const hasLeadingWork = false;
+  const hasLeadingWork = useHasLeadingWork();
   let content;
   if (
     !canOpenNativeSection(
@@ -66,7 +68,7 @@ export function MobileContent({
     );
   else if (current.name === "overview")
     content = <OverviewScreen navigate={navigate} />;
-  else if (current.name === "reports" && profile?.role === "head")
+  else if (current.name === "reports" && hasReportsAccess(profile, canRead))
     content = <ReportsScreen navigate={navigate} initialView={current.view} />;
   else if (current.name === "inbox" || current.name === "notifications")
     content = <ActionInbox navigate={navigate} initialView={current.view} />;
